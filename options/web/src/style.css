@@ -220,7 +220,8 @@ dialog::backdrop { background: rgb(20 13 11 / 0.7); }
 .share code { background: var(--white); padding: 11px 14px; overflow-wrap: anywhere; font: inherit; }
 .join { min-height: 62px; font-size: 20px; padding: 0 32px; justify-self: start; align-self: flex-start; }
 .corners { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; margin-top: auto; }
-.over .corners { margin-inline: 0; min-width: min(560px, 100%); }
+.over .corners { flex: 1 0 100%; gap: 0; justify-items: stretch; }
+.over:has(.corners) { padding-bottom: 0; align-content: space-between; }
 .corner { display: grid; gap: 2px; padding: 24px var(--gutter); }
 .corner b { font: 800 30px/1.2 var(--serif); overflow-wrap: anywhere; }
 .corners > :last-child { text-align: right; }
