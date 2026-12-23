@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { usePoll, type Option, type State } from "./api.ts";
 import { WinCard } from "./card.tsx";
 import { clock, price, signed, usd } from "./format.ts";
@@ -14,8 +14,8 @@ function CashOut({ option: o, account, done }: { option: Option; account: Accoun
     setBusy(true);
     setNote({ text: "Confirm in your wallet" });
     try {
-      await account.cashOut(o.id, o.cashOut!);
-      setNote({ text: "Done. The money is in your wallet." });
+      const paid = await account.cashOut(o.id, o.cashOut!, (text) => setNote({ text }));
+      setNote({ text: `Done. ${usd(paid)} is in your wallet.` });
       done();
     } catch (e) {
       setNote({ text: explain(e), bad: true });
@@ -41,14 +41,33 @@ function standing(o: Option, spot: number, ended: boolean): string {
   return ahead > 0 ? `Past your winning line by ${gap}.` : `${gap} to go before you profit.`;
 }
 
+/** True once something has been missing for long enough that it is not just new. */
+export function useMissing(missing: boolean): boolean {
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    setGone(false);
+    if (!missing) return;
+    const timer = setTimeout(() => setGone(true), 20_000);
+    return () => clearTimeout(timer);
+  }, [missing]);
+  return gone;
+}
+
+export const Gone = ({ what, back }: { what: string; back: string }) => (
+  <main class="bet over"><div><h1>Not found</h1><p class="lead">There is no {what} with this link. Check that you copied all of it.</p><a class="solid" href={back}>Go back</a></div></main>
+);
+
 /** One option, live: where the price is, what it is worth, and a button to take the money. */
 export function BetPage({ id, state, account }: { id: string; state: State; account: Account }) {
   const { data, refresh } = usePoll<{ option: Option | null }>(`option?id=${encodeURIComponent(id)}`, 3);
   const now = useNow(state);
   const o = data?.option;
+  const gone = useMissing(!!data && !o);
+  if (gone) return <Gone what="bet" back="#/trade" />;
   if (!o) return <main class="bet"><p class="empty">{data ? "Looking for this option. A new one can take a few seconds to show up." : "Loading."}</p></main>;
 
-  const market = state.markets.find((m) => m.symbol === o.market)!;
+  const market = state.markets.find((m) => m.symbol === o.market);
+  if (!market) return <main class="bet"><p class="empty">Waiting for a price for {o.market}.</p></main>;
   const title = <h1>{market.name} {o.up ? "up" : "down"}.</h1>;
 
   if (o.closed) {

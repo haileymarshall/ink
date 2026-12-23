@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { concatHex, pad, stringToHex, toHex, type Address, type Hex, type PrivateKeyAccount } from "viem";
 import { realizedVol } from "../../engine/src/volatility.ts";
 import { CHAIN_ID } from "./config.ts";
+import { queue } from "./limits.ts";
 
 /** Plain wording for the refusals that depend on the market rather than on the order. */
 const REFUSALS: Record<number, string> = {
@@ -24,13 +25,14 @@ async function post(url: string, body: unknown): Promise<any> {
   return json;
 }
 
-export async function indexPrices(archive: string, productIds: number[]): Promise<Map<number, number>> {
+/** Newest prices, and when Nado last updated each one. One bad market never hides the others. */
+export async function indexPrices(archive: string, productIds: number[]): Promise<Map<number, { price: number; at: number }>> {
   const r = await post(archive, { perp_prices: { product_ids: productIds } });
-  const out = new Map<number, number>();
+  const out = new Map<number, { price: number; at: number }>();
   for (const id of productIds) {
-    const age = Date.now() / 1000 - Number(r[id]?.update_time);
-    if (!(age < 120)) throw new Error(`Nado index price for product ${id} is ${Math.round(age)}s old`);
-    out.set(id, Number(r[id].index_price_x18) / 1e18);
+    const price = Number(r[id]?.index_price_x18) / 1e18;
+    const at = Number(r[id]?.update_time);
+    if (price > 0 && at > 0) out.set(id, { price, at: Math.min(at, Date.now() / 1000) });
   }
   return out;
 }
@@ -46,10 +48,16 @@ export async function candles(archive: string, productId: number, granularity: n
     .sort((a: Candle, b: Candle) => a[0] - b[0]);
 }
 
+/** Every request for history goes through here, so that visitors opening charts cannot use up our share of Nado. */
+export const queued = queue(120, 60);
+
 export const VOL_HOURS = 336;
 
-/** Two weeks of hourly moves, the same estimate the backtest prices with. Hours without trades repeat the last price. */
-export function recentVol(hourly: Candle[], now: number): number {
+/**
+ * Two weeks of hourly moves, the same estimate the backtest prices with. Hours without trades repeat the last price.
+ * `spot` adds the move since the last full hour, so a jump raises prices at once and not on the next hour.
+ */
+export function recentVol(hourly: Candle[], now: number, spot?: number): number {
   const closes = new Map(hourly.map((c) => [c[0], c[4]]));
   const lastHour = Math.floor(now / 3600) * 3600 - 3600;
   const first = lastHour - VOL_HOURS * 3600;
@@ -57,7 +65,10 @@ export function recentVol(hourly: Candle[], now: number): number {
   if (price === undefined) throw new Error("not enough hourly candles to estimate volatility");
   const prices: number[] = [];
   for (let t = first; t <= lastHour; t += 3600) prices.push((price = closes.get(t) ?? price));
-  return realizedVol(prices, prices.length - 1, VOL_HOURS, 1, 3600);
+  const vol = realizedVol(prices, prices.length - 1, VOL_HOURS, 1, 3600);
+  if (!spot) return vol;
+  prices.push(spot);
+  return Math.max(vol, realizedVol(prices, prices.length - 1, VOL_HOURS, 1, 3600));
 }
 
 export const subaccount = (owner: Address, name = "default"): Hex =>

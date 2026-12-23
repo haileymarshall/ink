@@ -68,14 +68,14 @@ function bird(g: CanvasRenderingContext2D, x: number, y: number, s: number, tilt
 
 /**
  * A price line as the ridge of an ink mountain, with older prices as the hills in the mist behind it.
- * The ridge ends at the newest price. It is painted in from the left when `id` changes.
+ * The ridge ends at the newest price, and is pale up to `pale` pixels, before a bet began. It is painted in from the left when `id` changes.
  */
-export function Ridge({ id, peaks, behind = [], width, height, birds = false }: {
-  id: string; peaks: Peak[]; behind?: Peak[][]; width: number; height: number; birds?: boolean;
+export function Ridge({ id, peaks, behind = [], pale = 0, width, height, birds = false }: {
+  id: string; peaks: Peak[]; behind?: Peak[][]; pale?: number; width: number; height: number; birds?: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   // Painting takes a moment, so moves too small to see do not start it again.
-  const shape = [peaks, ...behind].map((l) => l.map((p) => p.map((n) => Math.round(n / 3)).join()).join(";")).join("|");
+  const shape = [peaks, ...behind].map((l) => l.map((p) => p.map((n) => Math.round(n / 3)).join()).join(";")).join("|") + Math.round(pale / 3);
   useEffect(() => {
     const c = canvas.current!;
     if (width < 20 || height < 20 || peaks.length < 2) return;
@@ -99,6 +99,9 @@ export function Ridge({ id, peaks, behind = [], width, height, birds = false }: 
     }
     wash(ink, w, h, { top, strength: 1, reach: Math.max(130, h * 0.62), rock: 1, from: first - 1, to: Math.min(w, last + 76), soft: Math.min(rest, 76) });
 
+    const faint = (x: number) => 0.3 + 0.7 * step(pale - 14, pale + 2, x);
+    if (pale > 0) for (let x = 0; x < Math.min(w, pale + 2); x++) for (let y = 0; y < h; y++) ink[y * w + x] *= faint(x);
+
     const layer = document.createElement("canvas");
     layer.width = w;
     layer.height = h;
@@ -118,11 +121,17 @@ export function Ridge({ id, peaks, behind = [], width, height, birds = false }: 
 
     // The ridge itself: a loaded brush, pressing harder on the climbs.
     g.fillStyle = color;
-    g.beginPath();
     const press = (x: number) => 1.3 + 2.6 * noise(x / 31, 88) + 1.2 * at(x >> 2, 5);
-    for (let x = Math.ceil(first); x <= last; x++) g.lineTo(x, top[Math.min(w - 1, x)] - press(x) * 0.55);
-    for (let x = Math.floor(last); x >= first; x--) g.lineTo(x, top[Math.min(w - 1, x)] + press(x));
-    g.fill();
+    const edge = (from: number, to: number) => {
+      g.beginPath();
+      for (let x = Math.ceil(from); x <= to; x++) g.lineTo(x, top[Math.min(w - 1, x)] - press(x) * 0.55);
+      for (let x = Math.floor(to); x >= from; x--) g.lineTo(x, top[Math.min(w - 1, x)] + press(x));
+      g.fill();
+    };
+    g.globalAlpha = 0.3;
+    if (pale > first) edge(first, Math.min(pale, last));
+    g.globalAlpha = 1;
+    edge(Math.max(first, pale), last);
 
     if (birds) {
       // Two of them, in the emptiest part of the sky.

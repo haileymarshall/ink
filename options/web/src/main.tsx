@@ -2,7 +2,7 @@ import "@fontsource/shippori-mincho-b1/latin-800.css";
 import "@fontsource/zen-kaku-gothic-new/latin-400.css";
 import "@fontsource/zen-kaku-gothic-new/latin-700.css";
 import "./style.css";
-import { render, type ComponentChildren } from "preact";
+import { Component, render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { usePoll, type Market, type Option, type Quote, type State } from "./api.ts";
 import { BetPage } from "./bet.tsx";
@@ -34,6 +34,24 @@ function Tile({ label, value, note }: { label: string; value: ComponentChildren;
   return <div class="tile"><span>{label}</span><b>{value}</b>{note && <small>{note}</small>}</div>;
 }
 
+/** Shows a way back when a page breaks, instead of nothing at all. */
+class Safe extends Component<{ children: ComponentChildren }, { broken: boolean }> {
+  state = { broken: false };
+  componentDidCatch(e: unknown) {
+    console.error(e);
+    this.setState({ broken: true });
+  }
+  render() {
+    if (!this.state.broken) return this.props.children;
+    return (
+      <main class="bet over">
+        <div><h1>This page broke</h1><p class="lead">Your money and your bets are safe: they are held by the contract, not by this page.</p>
+          <button class="solid" type="button" onClick={() => location.reload()}>Load it again</button></div>
+      </main>
+    );
+  }
+}
+
 function App() {
   const [page, param] = useRoute();
   const { data: state, error } = usePoll<State>("state", 3);
@@ -63,6 +81,9 @@ function App() {
         )}
       </header>
       {error && <p class="alert" role="alert">The server is not answering, so prices may be old. Trying again.</p>}
+      {state?.paused && <p class="alert" role="status">New bets and cashing out are paused right now. Everything already running still ends and pays out as normal.</p>}
+      {account.kept > 0 && <KeptMoney account={account} />}
+      <Safe key={`${page}/${param ?? ""}`}>
       {!state || !market ? (
         <main class="bet"><p class="empty">{error ? "Waiting for the server." : "Loading markets."}</p></main>
       ) : page === "bet" && param ? (
@@ -80,9 +101,17 @@ function App() {
       ) : (
         <Trade state={state} market={market} account={account} mine={mine.data} bought={mine.refresh} connect={() => setChoosing(true)} />
       )}
+      </Safe>
       {choosing && <WalletDialog account={account} close={() => setChoosing(false)} />}
     </>
   );
+}
+
+/** A payout the dollar token would not deliver waits in the contract until its owner collects it. */
+function KeptMoney({ account }: { account: Account }) {
+  const [note, setNote] = useState("");
+  const collect = () => account.collect().then(() => setNote(""), (e) => setNote(explain(e)));
+  return <p class="alert" role="status">{usd(account.kept)} of yours could not be delivered and is waiting. <button class="text" type="button" onClick={() => void collect()}>Collect it</button> {note}</p>;
 }
 
 function WalletDialog({ account, close }: { account: Account; close: () => void }) {
@@ -231,6 +260,7 @@ function Ticket(t: TicketProps) {
   const needsMoney = account.balance !== null && account.balance < spend;
   const noGas = account.gas === 0n;
   const refused = t.valid ? t.error : null;
+  const usual = q ? market.vol * Math.sqrt(Math.max(0, Number(q.quote.expiry) - state.now) / 31_536_000) : 0;
 
   const act = async (fn: () => Promise<void>, done: string) => {
     setBusy(true);
@@ -284,11 +314,13 @@ function Ticket(t: TicketProps) {
       </fieldset>
       {option && q ? (
         <>
-          <PayoffChart option={option} spot={q.spot} symbol={market.symbol} />
+          <PayoffChart option={option} spot={q.spot} symbol={market.symbol} usual={usual} />
           <dl class="summary">
+            <div><dt>Chance of a profit</dt><dd>about {Math.round(q.chance * 100)}%</dd></div>
             <div><dt>You profit {t.up ? "above" : "below"}</dt><dd>{price(option.breakEven, option.strike)}</dd></div>
             <div><dt>Most you can get back</dt><dd>{usd(option.max)}</dd></div>
             <div><dt>Most you can lose</dt><dd>{usd(option.cost)}</dd></div>
+            <div><dt>Our fee, included</dt><dd>{usd(option.cost * (1 - 1 / (1 + q.markup)))}</dd></div>
             <div><dt>Ends</dt><dd>{date(Number(q.quote.expiry))}</dd></div>
           </dl>
         </>
@@ -296,7 +328,7 @@ function Ticket(t: TicketProps) {
         <p class="placeholder">{!t.valid ? `Enter an amount between $${state.minBudget} and $${state.maxBudget}.` : refused ?? "Getting a price."}</p>
       )}
       {account.address && noGas && <p class="hint">You need a little test ETH for network fees. <a href={FAUCET} target="_blank" rel="noopener">Get some free</a>.</p>}
-      <button class="buy" type="submit" disabled={busy || (!!account.address && !needsMoney && (!option || !!refused))}>{label}</button>
+      <button class="buy" type="submit" disabled={busy || state.paused || (!!account.address && !needsMoney && (!option || !!refused))}>{label}</button>
       <p class={`note${note?.bad ? " bad" : ""}`} role="status">{note?.text}</p>
     </form>
   );
@@ -398,19 +430,20 @@ function HowItWorks({ state }: { state: State }) {
   return (
     <Page title="How it works" class="prose">
       <ol>
-        <li><h2>You pick a direction</h2><p>Choose a market, say whether its price will go up or down, and pick when it ends: in {state.days.slice(0, -1).join(", ")} or {state.days.at(-1)} days.</p></li>
+        <li><h2>You pick a direction</h2><p>Choose a market, say whether its price will go up or down, and pick when it ends: in {state.days.slice(0, -1).join(", ")} or {state.days.at(-1)} days. Stocks and gold always end while New York is trading, so those can run a few days longer over a weekend.</p></li>
         <li><h2>You choose what to spend</h2><p>That amount is the most you can lose. You see the price you need and what you could get back before you buy.</p></li>
-        <li><h2>Your payout is set aside</h2><p>The contract puts your top payout, five times what you spent, to one side. The app also tries to take a matching position on the Nado exchange, which earns money when you win and covers the cost of paying you.</p></li>
-        <li><h2>It ends and pays you</h2><p>At the end, the contract reads the market price and sends any winnings to your wallet. You do not have to claim anything.</p></li>
+        <li><h2>Your payout is set aside</h2><p>The contract puts your top payout, up to five times what you spent, to one side. The app also tries to take a matching position on the Nado exchange, which earns money when you win and covers the cost of paying you.</p></li>
+        <li><h2>It ends and pays you</h2><p>At the end, the contract reads the last published price and sends any winnings to your wallet. You do not have to claim anything.</p></li>
       </ol>
       <h2>Good to know</h2>
       <dl>
         <dt>Can I lose more than I spend?</dt><dd>No.</dd>
         <dt>If I pick the right direction, do I always make money?</dt><dd>No. The price has to end past your "profit from" price. A smaller move your way gives back only part of what you spent.</dd>
         <dt>Can I cash out early?</dt><dd>Yes, until {state.cashOutStop / 60} minutes before the end. You get what it is worth at that moment, less 3%.</dd>
-        <dt>What are challenges?</dt><dd>Bets between two people. You both put in the same amount, and whoever is right about the direction takes it all. The app's own money is not involved. If the price ends exactly where it started, you both get your money back.</dd>
-        <dt>What does it cost?</dt><dd>The price includes a markup of 15% to 35%, which pays for running the protection. It is higher for stocks because they jump more.</dd>
-        <dt>Where do final prices come from?</dt><dd>Chainlink, for {state.markets.filter((m) => !m.testFeed).map((m) => m.symbol).join(", ")}. {test.length > 0 && `On this test network, ${test.join(", ")} use prices this app copies from Nado.`}</dd>
+        <dt>What are challenges?</dt><dd>Bets between two people. You both put in the same amount, and whoever is right about the direction takes it all. The app's own money is not involved. The clock starts at the first price published at least 30 seconds after someone joins. If the price ends exactly where it started, or no price is published, you both get your money back.</dd>
+        <dt>What does it cost?</dt><dd>The price includes a markup of 15% to 35%, which pays for running the protection. It is higher for stocks because they jump more. You see the exact amount before you buy. Challenges cost {state.challenges.feeBps ? `${state.challenges.feeBps / 100}% of the winnings` : "nothing but the network fee"}.</dd>
+        <dt>Why can I not always bet on a stock?</dt><dd>Stocks can jump a lot on the night a company reports its results. Bets that would run through those weeks are paused.</dd>
+        <dt>Where do final prices come from?</dt><dd>For bets against the app: Chainlink, for {state.markets.filter((m) => !m.testFeed).map((m) => m.symbol).join(", ")}. {test.length > 0 && `On this test network, ${test.join(", ")} use prices this app copies from Nado.`} On this test network, every challenge uses prices this app copies from Nado.</dd>
         <dt>Is this real money?</dt><dd>No. It runs on a test network with fake money, and the contract has not been audited.</dd>
       </dl>
     </Page>

@@ -5,6 +5,10 @@ import { CHAIN_ID, loadConfig } from "./config.ts";
 
 export const config = loadConfig();
 export const account = privateKeyToAccount(config.key, { nonceManager });
+/** Signs prices and nothing else. */
+export const quoter = privateKeyToAccount(config.quoterKey);
+/** Owns the account on Nado. */
+export const hedger = privateKeyToAccount(config.hedgeKey);
 const chain = defineChain({
   id: CHAIN_ID,
   name: "Ink Sepolia",
@@ -31,8 +35,8 @@ export function send(request: { address: Address; abi: Abi | readonly unknown[];
   return run;
 }
 
-/** Runs `fn` forever, never overlapping itself, and keeps going after errors. */
-export function loop(name: string, seconds: number, fn: () => Promise<void>) {
+/** Runs `fn` forever, never overlapping itself, and keeps going after errors. Waits first unless `now`. */
+export function loop(name: string, seconds: number, fn: () => Promise<void>, now = false) {
   const run = async () => {
     try {
       await fn();
@@ -41,5 +45,5 @@ export function loop(name: string, seconds: number, fn: () => Promise<void>) {
     }
     setTimeout(run, seconds * 1000);
   };
-  setTimeout(run, seconds * 1000);
+  setTimeout(run, now ? 0 : seconds * 1000);
 }

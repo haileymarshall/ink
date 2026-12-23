@@ -15,7 +15,7 @@ interface IMintable is IERC20 {
 /// Test network only: the reserve is minted test money.
 /// Markets are added in the order server/src/config.ts lists them.
 /// Set OLD_DESK_ADDRESS when replacing a contract, so its test feeds are used again.
-/// QUOTER_ADDRESS signs prices and OWNER_ADDRESS controls the contracts. Both default to the operator here;
+/// QUOTER_KEY signs prices and OWNER_ADDRESS controls the contracts. Both default to the operator here;
 /// with real money they must be three different keys, and the owner a multisig.
 contract Deploy is Script {
     IMintable constant USD = IMintable(0x60F50F902b2E91aef7D6c700Eb22599e297fa86F);
@@ -36,7 +36,7 @@ contract Deploy is Script {
 
         uint256 key = vm.envUint("OPERATOR_KEY");
         address operator = vm.addr(key);
-        address quoter = vm.envOr("QUOTER_ADDRESS", operator);
+        address quoter = vm.addr(vm.envOr("QUOTER_KEY", key));
         address owner = vm.envOr("OWNER_ADDRESS", operator);
         IPriceFeed noSequencerFeed = IPriceFeed(address(0)); // Chainlink has none on this network
         vm.startBroadcast(key);
@@ -47,7 +47,7 @@ contract Deploy is Script {
             noSequencerFeed,
             OptionsDesk.Limits({
                 minDuration: 1 hours,
-                maxDuration: 8 days,
+                maxDuration: 12 days,
                 strikeToleranceBps: 200,
                 maxPayoutMultiple: 6,
                 maxPayoutPerOption: 1_000e6,
@@ -65,7 +65,7 @@ contract Deploy is Script {
                 : address(hub.create(string.concat(names[i], " / USD (test)")));
             // The three Chainlink test feeds may stand still for a day. Ours are written at least once an hour.
             if (i < 3) desk.addMarket(IPriceFeed(chainlink[i]), 25 hours, 25 hours, false);
-            else desk.addMarket(IPriceFeed(test), 2 hours, 2 hours, i >= 8);
+            else desk.addMarket(IPriceFeed(test), 2 hours, 2 hours, i >= 7);
             bets.addMarket(IPriceFeed(test), 10 minutes);
         }
         USD.mint(address(desk), 50_000e6);

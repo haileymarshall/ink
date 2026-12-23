@@ -10,9 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { chromium, type Page } from "playwright-core";
-import { createPublicClient, createWalletClient, http, parseAbi, toHex, type Address, type Hex } from "viem";
+import { createPublicClient, createWalletClient, http, parseAbi, encodeFunctionData, toHex, type Address, type Hex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
-import { deskAbi, hubAbi, quoteTypes } from "../server/src/abi.ts";
+import { deskAbi, hubAbi, oldDeskAbi, quoteTypes } from "../server/src/abi.ts";
 
 const RPC = "http://127.0.0.1:8546";
 const PORT = "8799";
@@ -25,8 +25,11 @@ mkdirSync(SHOTS, { recursive: true });
 
 const root = new URL("..", import.meta.url).pathname;
 const person = (i: number) => mnemonicToAccount(MNEMONIC, { addressIndex: i });
-const [operator, ann, ben] = [person(0), person(1), person(2)];
+const [operator, ann, ben, signer] = [person(0), person(1), person(2), person(3)];
 const key = toHex(operator.getHdKey().privateKey!);
+const quoterKey = toHex(signer.getHdKey().privateKey!);
+/** A contract of the previous version on the public test network. On our copy we can take it over. */
+const OLD: Address = "0x5387441fbE987b294454a243EE4DEA570a2dd399";
 const pub = createPublicClient({ transport: http(RPC), pollingInterval: 200 });
 const usdAbi = parseAbi(["function balanceOf(address) view returns (uint256)", "function mint(address,uint256)", "function approve(address,uint256)"]);
 const balance = async (a: Address) => Number(await pub.readContract({ address: USD, abi: usdAbi, functionName: "balanceOf", args: [a] })) / 1e6;
@@ -58,7 +61,7 @@ const run = (cmd: string, args: string[], env = {}) => {
   return () => log;
 };
 async function deploy(env = {}): Promise<{ desk: Address; bets: Address }> {
-  const { stdout: out } = await promisify(execFile)("forge", ["script", "script/Deploy.s.sol", "--rpc-url", RPC, "--broadcast"], { cwd: `${root}contracts`, env: { ...process.env, OPERATOR_KEY: key, ...env }, encoding: "utf8" });
+  const { stdout: out } = await promisify(execFile)("forge", ["script", "script/Deploy.s.sol", "--rpc-url", RPC, "--broadcast"], { cwd: `${root}contracts`, env: { ...process.env, OPERATOR_KEY: key, QUOTER_KEY: quoterKey, ...env }, encoding: "utf8" });
   return { desk: out.match(/DESK_ADDRESS=(0x\w+)/)![1] as Address, bets: out.match(/CHALLENGES_ADDRESS=(0x\w+)/)![1] as Address };
 }
 
@@ -94,33 +97,42 @@ const shot = (page: Page, name: string) => page.screenshot({ path: join(SHOTS, `
 try {
   run("anvil", ["--fork-url", "https://rpc-gel-sepolia.inkonchain.com", "--chain-id", String(CHAIN), "--port", "8546", "--block-time", "1", "--silent", "--mnemonic", MNEMONIC]);
   await until("anvil", () => pub.getBlockNumber());
-  const old = await deploy();
+  const ownable = parseAbi(["function owner() view returns (address)", "function transferOwnership(address)", "function setQuoter(address)"]);
+  const asOwner = async (address: Address, functionName: "transferOwnership" | "setQuoter") => {
+    const owner = await pub.readContract({ address, abi: ownable, functionName: "owner" });
+    await rpc("anvil_impersonateAccount", [owner]);
+    await rpc("anvil_setBalance", [owner, "0xde0b6b3a7640000"]);
+    const hash = await rpc("eth_sendTransaction", [{ from: owner, to: address, data: encodeFunctionData({ abi: ownable, functionName, args: [operator.address] }) }]);
+    assert.equal((await pub.waitForTransactionReceipt({ hash })).status, "success", functionName);
+  };
   const wallet = createWalletClient({ account: ann, transport: http(RPC) });
   const write = async (address: Address, abi: any, functionName: string, args: unknown[]) => {
     const hash = await wallet.writeContract({ address, abi, functionName, args, chain: null } as any);
     assert.equal((await pub.waitForTransactionReceipt({ hash })).status, "success", functionName);
   };
   const publishFirst = async () => {
-    const hub = await pub.readContract({ address: feed, abi: parseAbi(["function hub() view returns (address)"]), functionName: "hub" });
     const { spot } = (await (await fetch("https://archive.prod.nado.xyz/v1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ perp_prices: { product_ids: [8] } }) })).json().then((r: any) => ({ spot: BigInt(r[8].index_price_x18) / 10n ** 10n })));
     const hash = await createWalletClient({ account: operator, transport: http(RPC) }).writeContract({ address: hub, abi: hubAbi, functionName: "publish", args: [[feed], [spot]], chain: null });
     return (await pub.waitForTransactionReceipt({ hash })).status === "success";
   };
   // An option bought from the contract that is about to be replaced. On SOL, because Chainlink feeds stand still on a copy.
   const now = Number((await pub.getBlock()).timestamp);
-  const [feed] = await pub.readContract({ address: old.desk, abi: deskAbi, functionName: "markets", args: [3n] });
+  const [feed] = await pub.readContract({ address: OLD, abi: oldDeskAbi, functionName: "markets", args: [3n] });
+  const hub = await pub.readContract({ address: feed, abi: parseAbi(["function hub() view returns (address)"]), functionName: "hub" });
+  await asOwner(hub, "transferOwnership");
+  await asOwner(OLD, "setQuoter");
   await until("a first SOL price", publishFirst);
   const [, sol] = await pub.readContract({ address: feed, abi: parseAbi(["function latestRoundData() view returns (uint80,int256,uint256,uint256,uint80)"]), functionName: "latestRoundData" });
   const quote = { buyer: ann.address, marketId: 3n, isCall: true, strike: sol, size: 10n ** 18n, expiry: BigInt(now + 7200), premium: 10_000_000n, maxPayout: 50_000_000n, deadline: BigInt(now + 60), nonce: 1n };
-  const signature: Hex = await operator.signTypedData({ domain: { name: "InkOptionsDesk", version: "1", chainId: CHAIN, verifyingContract: old.desk }, types: quoteTypes, primaryType: "Quote", message: quote });
+  const signature: Hex = await operator.signTypedData({ domain: { name: "InkOptionsDesk", version: "1", chainId: CHAIN, verifyingContract: OLD }, types: quoteTypes, primaryType: "Quote", message: quote });
   await write(USD, usdAbi, "mint", [ann.address, 10_000_000n]);
-  await write(USD, usdAbi, "approve", [old.desk, 10_000_000n]);
-  await write(old.desk, deskAbi, "buy", [quote, signature]);
-  const next = await deploy({ OLD_DESK_ADDRESS: old.desk });
+  await write(USD, usdAbi, "approve", [OLD, 10_000_000n]);
+  await write(OLD, deskAbi, "buy", [quote, signature]);
+  const next = await deploy({ OLD_DESK_ADDRESS: OLD });
   step("contracts deployed, with one option left on the old one");
 
   const log = run("node", ["server/src/main.ts"], {
-    OPERATOR_KEY: key, RPC_URL: RPC, PORT, DESK_ADDRESS: next.desk, CHALLENGES_ADDRESS: next.bets, OLD_DESK_ADDRESS: old.desk, ALLOW_UNHEDGED: "1",
+    OPERATOR_KEY: key, QUOTER_KEY: quoterKey, HEDGE_KEY: "", RPC_URL: RPC, PUBLIC_RPC_URL: RPC, PORT, DESK_ADDRESS: next.desk, CHALLENGES_ADDRESS: next.bets, OLD_DESK_ADDRESS: OLD, ALLOW_UNHEDGED: "1",
   });
   serverLog = log;
   await until("server", () => get("state"), 90);
@@ -161,13 +173,13 @@ try {
   await shot(a, "2-cashed-out");
   step(`cashed out for $${got.toFixed(2)}`);
 
-  await a.goto(`${SITE}/#/trade/AAPL`);
+  await a.goto(`${SITE}/#/trade/SPY`);
   await a.locator(".ticket .choices span", { hasText: "1 day" }).click();
   await a.locator(".summary").waitFor({ timeout: 30_000 });
   await shot(a, "3-trade");
   await a.getByRole("button", { name: /Make your mark/ }).click({ timeout: 30_000 });
   await a.waitForURL(/#\/bet\/1$/, { timeout: 30_000 });
-  step("bought Apple, one of the new stocks");
+  step("bought the S&P 500, which only ends while New York is open");
 
   await a.goto(`${SITE}/#/challenges`);
   await a.getByRole("button", { name: "15 min" }).click();
@@ -184,6 +196,7 @@ try {
   await b.locator("dialog button.row").first().click();
   await b.getByRole("button", { name: /Get \$1,000/ }).click();
   await b.getByRole("button", { name: /Bet \$20.00 it goes down/ }).click({ timeout: 30_000 });
+  await skip(40); // the starting price must come at least 30 seconds after joining
   const live = await until("starting price", async () => { const c = (await get("challenges"))[0]; return c.status === "live" && c; });
   await b.locator(".live-chart .tip").waitFor({ timeout: 30_000 });
   await new Promise((r) => setTimeout(r, 4000));
@@ -219,12 +232,19 @@ try {
   await skip(7200);
   const oldOne = await until("old option", async () => { const { option } = await get("option?id=old-0"); return option.closed && option; });
   assert.notEqual(oldOne.settlementPrice, null);
+  assert.equal((await get("option?id=old-9999")).option, null);
   step(`the option on the old contract settled at $${oldOne.settlementPrice} and paid $${oldOne.payout}`);
 
-  await skip(86400);
-  const apple = await until("apple", async () => { const { option } = await get("option?id=1"); return option.closed && option; });
-  assert.notEqual(apple.settlementPrice, null);
-  step(`Apple settled at $${apple.settlementPrice} and paid $${apple.payout}`);
+  const { expiry } = (await get("option?id=1")).option;
+  const ends = new Date(expiry * 1000);
+  assert.ok(ends.getUTCDay() % 6 !== 0 && ends.getUTCHours() === 20, ends.toISOString());
+  // Up to just before the end, a new price, then past it.
+  await skip(expiry - 60 - Number((await pub.getBlock()).timestamp));
+  await new Promise((r) => setTimeout(r, 9000));
+  await skip(120);
+  const stock = await until("the S&P 500", async () => { const { option } = await get("option?id=1"); return option.closed && option; });
+  assert.notEqual(stock.settlementPrice, null);
+  step(`S&P 500 settled at $${stock.settlementPrice} and paid $${stock.payout}`);
   await a.goto(`${SITE}/#/portfolio`);
   await a.getByText("Cashed out").first().waitFor({ timeout: 30_000 });
   await shot(a, "7-portfolio");

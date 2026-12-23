@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { usePoll, type Challenge, type State } from "./api.ts";
+import { Gone, useMissing } from "./bet.tsx";
 import { WinCard } from "./card.tsx";
 import { InkPicture } from "./charts.tsx";
 import { Page } from "./ui.tsx";
@@ -34,7 +35,7 @@ function useAction() {
 }
 
 export function Challenges({ state, account, connect }: { state: State; account: Account; connect: () => void }) {
-  const { data } = usePoll<Challenge[]>("challenges", 3);
+  const { data } = usePoll<Challenge[]>(`challenges${account.address ? `?who=${account.address}` : ""}`, 3);
   const mine = data?.filter((c) => same(c.maker, account.address) || same(c.taker, account.address)) ?? [];
   const open = data?.filter((c) => c.status === "open" && c.joinBy > state.now && (!c.opponent || same(c.opponent, account.address)) && !same(c.maker, account.address)) ?? [];
   const running = data?.filter((c) => (c.status === "live" || c.status === "starting") && !mine.includes(c)) ?? [];
@@ -59,12 +60,12 @@ function List({ items, state, me, empty }: { items: Challenge[] | null; state: S
   return (
     <ul class="bets">
       {items.map((c) => {
-        const name = state.markets.find((m) => m.symbol === c.market)!.name;
+        const name = state.markets.find((m) => m.symbol === c.market)?.name ?? c.market;
         const about = {
           open: `${usd(c.stake, 0)} each, runs for ${length(c.duration)}`,
-          starting: "Locking in the starting price",
+          starting: "Waiting for the starting price",
           live: `${usd(c.pot, 2)} pot, ends in ${span(c.endsAt! - state.now)}`,
-          won: same(c.winner, me) ? `You won ${usd(c.pot)}` : same(c.maker, me) || same(c.taker, me) ? `You lost ${usd(c.stake)}` : `Won by ${short(c.winner ?? "")}`,
+          won: same(c.winner, me) ? `You won ${usd(c.pot - c.stake)}` : same(c.maker, me) || same(c.taker, me) ? `You lost ${usd(c.stake)}` : `Won by ${short(c.winner ?? "")}`,
           refunded: "Stakes returned",
         }[c.status];
         return (
@@ -79,7 +80,8 @@ function List({ items, state, me, empty }: { items: Challenge[] | null; state: S
 }
 
 function NewChallenge({ state, account, connect }: { state: State; account: Account; connect: () => void }) {
-  const [symbol, setSymbol] = useState(state.markets[0].symbol);
+  const markets = state.markets.filter((m) => m.betsOpen);
+  const [symbol, setSymbol] = useState(markets[0]?.symbol ?? "");
   const [up, setUp] = useState(true);
   const [stake, setStake] = useState("20");
   const [count, setCount] = useState("1");
@@ -89,9 +91,9 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
   const { minStake, maxStake, feeBps, paused } = state.challenges;
   const amount = Number(stake);
   const duration = Math.round(Number(count) * UNITS[unit]);
-  const problem = paused ? "New bets are paused."
+  const problem = paused || !markets.length ? "New bets are paused right now. Running ones still pay out."
     : !(amount >= minStake && amount <= maxStake) ? `Put in between $${minStake} and $${maxStake}.`
-    : !(duration >= 300 && duration <= 691_200) ? "Pick an end between 5 minutes and 8 days away."
+    : !(duration >= 900 && duration <= 691_200) ? "Pick a length between 15 minutes and 8 days."
     : friend && !/^0x[0-9a-fA-F]{40}$/.test(friend.trim()) ? "That wallet address does not look right."
     : same(friend.trim(), account.address) ? "You cannot bet against yourself."
     : null;
@@ -102,7 +104,7 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
     if (poor) return void run(account.mint, "You now have $1,000 more of test money.");
     void run(async (step) => {
       const id = await account.createChallenge({
-        marketId: state.markets.findIndex((m) => m.symbol === symbol), up, stake: amount, duration, joinWindow: 86400, opponent: friend.trim(),
+        marketId: markets.find((m) => m.symbol === symbol)!.id, up, stake: amount, duration, joinWindow: 86400, opponent: friend.trim(),
       }, step);
       location.hash = `#/challenge/${id}`;
     });
@@ -112,7 +114,7 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
       <h2>Start a bet</h2>
       <label class="field">Market
         <select id="c-market" value={symbol} onChange={(e) => setSymbol(e.currentTarget.value)}>
-          {state.markets.map((m) => <option key={m.symbol} value={m.symbol}>{m.name}</option>)}
+          {markets.map((m) => <option key={m.symbol} value={m.symbol}>{m.name}</option>)}
         </select>
       </label>
       <div class="sides" role="radiogroup" aria-label="Your side">
@@ -137,24 +139,27 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
       <label class="field">Friend's wallet, if it is just for them
         <input id="c-friend" type="text" placeholder="0x… or leave empty for anyone" autocomplete="off" spellcheck={false} value={friend} onInput={(e) => setFriend(e.currentTarget.value)} />
       </label>
-      <button class="buy" type="submit" disabled={busy || (!!account.address && !poor && !!problem)}>
+      <button class="buy" type="submit" disabled={busy || paused || (!!account.address && !poor && !!problem)}>
         {!account.address ? "Connect wallet" : poor ? "Get $1,000 of test money" : `Bet ${usd(amount || 0, amount % 1 ? 2 : 0)} it goes ${word(up)}`}
       </button>
-      {problem ? <p class="hint">{problem}</p> : <p class="hint">Winner gets {usd(amount * 2 * (1 - feeBps / 10_000))}. The clock starts when someone joins. If nobody does within a day, you get your money back.</p>}
+      {problem ? <p class="hint">{problem}</p> : <p class="hint">Winner gets {usd(amount * 2 * (1 - feeBps / 10_000))}. The clock starts at the first price after someone joins. If nobody does within a day, you get your money back.</p>}
       {line}
     </form>
   );
 }
 
 export function ChallengePage({ id, state, account, connect }: { id: number; state: State; account: Account; connect: () => void }) {
-  const { data, refresh } = usePoll<Challenge[]>("challenges", 2);
+  const { data, refresh } = usePoll<{ challenge: Challenge | null }>(`challenge?id=${id}`, 2);
   const now = useNow(state);
   const { busy, run, line } = useAction();
   const [copied, setCopied] = useState(false);
-  const c = data?.find((c) => c.id === id);
+  const c = data?.challenge;
+  const gone = useMissing(!!data && !c);
+  if (gone) return <Gone what="bet" back="#/challenges" />;
   if (!c) return <main class="bet"><p class="empty">{data ? "Looking for this bet. A new one can take a few seconds to show up." : "Loading."}</p></main>;
 
-  const market = state.markets.find((m) => m.symbol === c.market)!;
+  const market = state.markets.find((m) => m.symbol === c.market);
+  if (!market) return <main class="bet"><p class="empty">Waiting for a price for {c.market}.</p></main>;
   const maker = same(c.maker, account.address);
   const taker = same(c.taker, account.address);
   const playing = maker || taker;
@@ -172,6 +177,7 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
 
   if (c.status === "open") {
     const closed = c.joinBy <= now;
+    const paused = state.challenges.paused || !market.betsOpen;
     const invited = !c.opponent || same(c.opponent, account.address);
     const poor = account.balance !== null && account.balance < c.stake;
     return (
@@ -187,13 +193,14 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
             <button class="quiet" type="button" disabled={busy} onClick={() => void run(async () => { await account.cancelChallenge(c.id); refresh(); }, "Cancelled. Your money is back.")}>Cancel the bet</button>
           </div>
         ) : !invited ? <p class="hint">This bet is for one particular person.</p> : (
-          <button class="solid join" type="button" disabled={busy} onClick={() => {
+          <button class="solid join" type="button" disabled={busy || paused} onClick={() => {
             if (!account.address) return connect();
             if (poor) return void run(account.mint, "You now have $1,000 more of test money.");
             void run(async (step) => { await account.acceptChallenge(c.id, c.stake, step); refresh(); }, "You are in.");
           }}>{!account.address ? "Connect wallet to join" : poor ? "Get $1,000 of test money" : `Bet ${usd(c.stake)} it goes ${word(!c.makerUp)}`}</button>
         ))}
-        <p class="fine">The clock starts when someone joins. The starting price is the next one published after that, so nobody knows it in advance.</p>
+        {paused && !closed && <p class="hint">New bets are paused right now, so nobody can join yet.</p>}
+        <p class="fine">The starting price is the first one published at least 30 seconds after someone joins, so nobody knows it in advance. It usually comes within minutes. If none comes within 75 minutes, you both get your money back.</p>
         {line}
       </main>
     );
@@ -208,7 +215,7 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
         <h1>{c.status === "refunded" ? "Stakes returned" : `${market.name} went ${word(rose)}.`}</h1>
         <p class="lead">
           {c.status === "won" ? `From ${price(c.startPrice!)} to ${price(c.endPrice!, c.startPrice!)}. ${won ? "You won" : playing ? "You lost this one" : `${short(c.winner!)} won`}.`
-            : !c.taker ? "Nobody joined, so the money went back." : c.endPrice ? "The price ended exactly where it started." : "There was no usable price, so everyone got their money back."}
+            : !c.taker ? "Nobody joined, so the money went back." : c.endPrice ? "The price ended exactly where it started, so nobody won." : "There was no usable price, so everyone got their money back."}
         </p>
         {!won && <a class="solid" href="#/challenges">Start another</a>}
         </div>
@@ -219,7 +226,7 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
     );
   }
 
-  const ended = c.endsAt! <= now;
+  const ended = c.endsAt !== null && c.endsAt <= now;
   const rising = market.spot > (c.startPrice ?? market.spot);
   const level = !c.startPrice || market.spot === c.startPrice;
   const winning = !level && rising === myUp;
@@ -228,12 +235,12 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
       <div class="bet-head">
         <div>
           <h1>{playing ? `${market.name} ${word(myUp)}.` : `${market.name}. Up or down?`}</h1>
-          <p class="lead">{ended ? "Time is up. Getting the final price." : !c.startPrice ? "Locking in the starting price." : level ? "Dead level." : playing ? (winning ? "You are winning." : "You are behind.") : `${rising ? "Up" : "Down"} is winning.`}</p>
+          <p class="lead">{ended ? "Time is up. Getting the final price." : !c.startPrice ? "The clock starts at the next price." : level ? "Dead level." : playing ? (winning ? "You are winning." : "You are behind.") : `${rising ? "Up" : "Down"} is winning.`}</p>
         </div>
-        <div class="count"><span>{ended ? "Paying out" : "Ends in"}</span><b>{ended ? "…" : clock(c.endsAt! - now)}</b></div>
+        <div class="count"><span>{ended ? "Paying out" : c.endsAt ? "Ends in" : "Runs for"}</span><b>{ended ? "…" : c.endsAt ? clock(c.endsAt - now) : length(c.duration)}</b></div>
       </div>
       {c.startPrice ? (
-        <LiveChart market={market} since={c.acceptedAt!} end={c.endsAt!} now={Math.min(now, c.endsAt!)} up={playing ? myUp : true} target={c.startPrice}
+        <LiveChart market={market} since={c.startedAt!} end={c.endsAt!} now={Math.min(now, c.endsAt!)} up={playing ? myUp : true} target={c.startPrice}
           lines={[{ price: c.startPrice, label: "Started", tone: "win" }]} />
       ) : <div class="live-chart waiting">Waiting for the next price</div>}
       {corners}

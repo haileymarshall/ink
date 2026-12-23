@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
 export interface Market {
+  id: number; open: boolean; betsOpen: boolean; stale: boolean;
   symbol: string; name: string; group: string; testFeed: boolean; spot: number; vol: number;
   change: number; high: number; low: number; spark: number[];
   sold: number; target: number; position: number; hedgeError: string | null;
@@ -21,17 +22,20 @@ export interface Option {
 export interface Challenge {
   id: number; market: string; makerUp: boolean; status: "open" | "starting" | "live" | "won" | "refunded"; stake: number; pot: number;
   maker: string; taker: string | null; opponent: string | null; winner: string | null;
-  duration: number; joinBy: number; acceptedAt: number | null; endsAt: number | null; startPrice: number | null; endPrice: number | null;
+  duration: number; joinBy: number; acceptedAt: number | null; startedAt: number | null; endsAt: number | null; startPrice: number | null; endPrice: number | null;
 }
 export interface Quote {
   quote: { isCall: boolean; strike: string; size: string; expiry: string; premium: string; maxPayout: string; [k: string]: unknown };
-  signature: `0x${string}`; spot: number; breakEven: number; capPrice: number;
+  signature: `0x${string}`; spot: number; breakEven: number; capPrice: number; chance: number; markup: number;
 }
+
+/** An error whose message is written for the person using the site. */
+export class Plain extends Error {}
 
 export async function api<T>(path: string): Promise<T> {
   const res = await fetch(`/api/${path}`, { signal: AbortSignal.timeout(20_000) });
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error);
+  const body = await res.json().catch(() => null);
+  if (!res.ok || body === null) throw new Plain(body?.error ?? "The app is not answering. Trying again.");
   return body;
 }
 
@@ -61,7 +65,7 @@ export function usePoll<T>(path: string | null, seconds: number) {
       } catch (e) {
         if (live && mine > answered) {
           answered = mine;
-          setError((e as Error).name === "TimeoutError" ? "The app is slow to answer. Trying again." : (e as Error).message);
+          setError((e as Error).name === "TimeoutError" ? "The app is slow to answer. Trying again." : e instanceof Plain ? e.message : "The app is not answering. Trying again.");
         }
       }
       waiting--;

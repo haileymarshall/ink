@@ -47,6 +47,7 @@ header nav a[aria-current] { background: var(--ink); color: var(--white); font-w
 .quiet:hover { background: var(--text); color: var(--bg); }
 .wallet { display: flex; align-items: center; gap: 12px; }
 .alert { background: var(--ink); color: var(--white); padding: 10px var(--gutter); }
+.alert .text { padding: 0 4px; }
 .empty { padding: 20px 0; }
 
 /* Trade: markets, chart and bets, ticket */
@@ -57,6 +58,7 @@ header nav a[aria-current] { background: var(--ink); color: var(--white); font-w
 .markets a:hover { background: var(--white); }
 .markets a[aria-current] { --up: var(--white); --down: #ff86a4; --down-text: #ff86a4; --dim: #cbbfba; --text: var(--white); background: var(--ink); color: var(--white); }
 .markets a > span { display: grid; min-width: 0; }
+.markets a:focus-visible { outline-offset: -4px; }
 .markets small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .markets a > span:first-child small { color: var(--dim); }
 .right { text-align: right; }
@@ -217,7 +219,6 @@ dialog::backdrop { background: rgb(20 13 11 / 0.7); }
 .level.win { stroke: var(--white); stroke-width: 2; stroke-dasharray: none; }
 .live-chart .level-label { inset: auto 0 auto auto; width: 88px; font-size: 14px; line-height: 17px; }
 .level-label b { display: block; }
-.trail.before { fill: none; stroke: var(--ink); stroke-width: 1.5; opacity: 0.55; }
 .tip { fill: var(--white); stroke: var(--ink); stroke-width: 3; }
 .halo { fill: var(--white); opacity: 0.35; animation: pulse 1.6s ease-out infinite; transform-box: fill-box; transform-origin: center; }
 @keyframes pulse { from { transform: scale(0.5); opacity: 0.7; } to { transform: scale(1.7); opacity: 0; } }

@@ -67,9 +67,7 @@ export function LiveChart({ market, since, end, now, up, lines, target }: {
   const pad = (hi - lo || hi * 0.001) * 0.14;
   const x = (t: number) => ((t - from) / (stop - from)) * (w - right);
   const y = (p: number) => h - ((p - lo + pad) / (hi - lo + 2 * pad)) * h;
-  const begun = Math.max(0, points.findIndex(([t]) => t >= since));
-  const before = points.slice(0, begun + 1).map(([t, p]) => `${x(t).toFixed(1)},${y(p).toFixed(1)}`).join(" ");
-  const peaks = thin(points.slice(begun), 60).map(([t, p]): Peak => [x(t), y(p)]);
+  const peaks = thin(points, 60).map(([t, p]): Peak => [x(t), y(p)]);
   const winning = up ? market.spot > target : market.spot < target;
   const zone = y(target);
 
@@ -82,9 +80,8 @@ export function LiveChart({ market, since, end, now, up, lines, target }: {
       <svg width={w} height={h} aria-hidden="true">
         <rect class="zone" x="0" y={up ? 0 : zone} width={w - right} height={Math.max(0, up ? zone : h - zone)} />
         {lines.map((l) => <line key={l.label} class={`level ${l.tone ?? "plain"}`} x1="0" x2={w - right} y1={y(l.price)} y2={y(l.price)} />)}
-        <polyline class="trail before" points={before} />
       </svg>
-      <Ridge id={market.symbol} peaks={peaks} width={w - right} height={h} />
+      <Ridge id={market.symbol} peaks={peaks} pale={x(since) > 4 ? x(since) : 0} width={w - right} height={h} />
       <svg width={w} height={h} aria-hidden="true">
         <circle class="halo" cx={x(now)} cy={y(market.spot)} r="16" />
         <circle class="tip" cx={x(now)} cy={y(market.spot)} r="8" />

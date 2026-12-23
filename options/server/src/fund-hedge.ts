@@ -16,7 +16,7 @@ const abi = parseAbi([
   "function depositCollateral(bytes12 subaccountName, uint32 productId, uint128 amount)",
 ]);
 const chain = defineChain({ id: CHAIN_ID, name: "Ink Sepolia", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } });
-const account = privateKeyToAccount(process.env.OPERATOR_KEY as `0x${string}`);
+const account = privateKeyToAccount((process.env.HEDGE_KEY || process.env.OPERATOR_KEY) as `0x${string}`);
 const pub = createPublicClient({ chain, transport: http(rpc) });
 const wallet = createWalletClient({ chain, account, transport: http(rpc) });
 if ((await pub.getChainId()) !== CHAIN_ID) throw new Error("RPC_URL is not Ink Sepolia");

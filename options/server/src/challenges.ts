@@ -1,13 +1,15 @@
 import type { Address } from "viem";
-import { challengesAbi, feedAbi } from "./abi.ts";
+import { challengesAbi } from "./abi.ts";
 import { config, message, pub, send } from "./chain.ts";
-import { markets, status as chain, toRound } from "./desk.ts";
-import { roundAfter, roundAt, type Round } from "./rounds.ts";
+import { markets, reader, status as chain } from "./desk.ts";
+import { START_MARGIN } from "./feeds.ts";
+import { inForce, priceProof } from "./rounds.ts";
 
 export const challenges = { address: config.challenges, abi: challengesAbi } as const;
 
 const STATUS = ["open", "starting", "live", "won", "refunded"] as const;
-const REFUND_DELAY = 86400;
+/** Set in the contract: with no price this long after accepting, a bet never starts. */
+const START_WINDOW = 75 * 60;
 
 export interface Challenge {
   id: bigint;
@@ -22,7 +24,10 @@ export interface Challenge {
   duration: number;
   joinBy: number;
   acceptedAt: number;
-  endsAt: number;
+  phase: number;
+  /** When the starting price was published. The bet runs its full length from there. */
+  startedAt: number;
+  endsAt: number | null;
   startPrice: number;
   endPrice: number;
   winner: Address;
@@ -47,7 +52,7 @@ export async function refresh() {
   const read = await Promise.all(ids.map((i) => pub.readContract({ ...challenges, functionName: "getChallenge", args: [BigInt(i)] })));
   read.forEach((c, k) => {
     all[ids[k]] = {
-      ...c, id: BigInt(ids[k]), status: STATUS[c.status], stake: Number(c.stake) / 1e6, endsAt: c.acceptedAt + c.duration,
+      ...c, id: BigInt(ids[k]), status: STATUS[c.status], stake: Number(c.stake) / 1e6, endsAt: c.startedAt ? c.startedAt + c.duration : null,
       startPrice: Number(c.startPrice) / 1e8, endPrice: Number(c.endPrice) / 1e8,
     };
   });
@@ -66,24 +71,24 @@ export async function advance() {
 }
 
 async function step(c: Challenge) {
-  const call = async (functionName: "cancel" | "refund" | "start" | "finish", ...args: bigint[]) => {
+  const call = async (functionName: "cancel" | "refund" | "start" | "finish", ...args: unknown[]) => {
     await send({ ...challenges, functionName, args: [c.id, ...args] });
     console.log(`challenge ${c.id}: ${functionName}`);
   };
   if (c.status === "open") return c.joinBy < chain.now ? call("cancel") : undefined;
-  if (chain.now > c.endsAt + REFUND_DELAY) return call("refund");
-  if (c.status === "live" && c.endsAt >= chain.now) return;
+  if (c.status === "live" && c.endsAt! >= chain.now) return;
 
-  const feed = { address: markets[c.marketId].betFeed.address, abi: feedAbi } as const;
-  const get = async (id: bigint) => toRound(await pub.readContract({ ...feed, functionName: "getRoundData", args: [id] }));
-  const latest: Round = toRound(await pub.readContract({ ...feed, functionName: "latestRoundData" }));
+  const m = markets[c.marketId];
+  const feed = reader(m.betFeed.address);
+  const latest = await feed.latest();
   if (c.status === "starting") {
-    const round = await roundAfter(c.acceptedAt, latest, get);
-    if (round && round.updatedAt <= c.acceptedAt + 600 && round.updatedAt < c.endsAt) await call("start", round.id);
-  } else {
-    const round = await roundAt(c.endsAt, latest, get);
-    if (round) await call("finish", round.id);
+    const before = await inForce(c.phase, c.acceptedAt + START_MARGIN, latest, feed.get);
+    const first = await feed.get(before + 1n);
+    if (first.updatedAt && first.updatedAt <= c.acceptedAt + START_WINDOW && first.observedAt > c.acceptedAt) return call("start", first.id);
+    return chain.now > c.acceptedAt + START_WINDOW ? call("refund", [before]) : undefined;
   }
+  const { rounds, price } = await priceProof(c.phase, c.endsAt!, m.betMaxAge, latest, feed.get);
+  return call(price === null ? "refund" : "finish", rounds);
 }
 
 const nobody = (a: Address) => (/^0x0+$/.test(a) ? null : a);
@@ -93,7 +98,7 @@ export function describe(c: Challenge) {
   return {
     id: Number(c.id), market: m.symbol, makerUp: c.makerUp, status: c.status, stake: c.stake, pot: c.stake * 2 * (1 - c.feeBps / 10_000),
     maker: c.maker, taker: nobody(c.taker), opponent: nobody(c.opponent), winner: nobody(c.winner),
-    duration: c.duration, joinBy: c.joinBy, acceptedAt: c.acceptedAt || null, endsAt: c.acceptedAt ? c.endsAt : null,
+    duration: c.duration, joinBy: c.joinBy, acceptedAt: c.acceptedAt || null, startedAt: c.startedAt || null, endsAt: c.endsAt,
     startPrice: c.startPrice || null, endPrice: c.endPrice || null,
   };
 }

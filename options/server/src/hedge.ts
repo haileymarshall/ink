@@ -51,3 +51,7 @@ export function hedgeOrder(p: {
   if (usd < p.minOrderUsd || usd < HEDGE_BAND * p.notional) return 0n;
   return (diff / p.sizeIncrement) * p.sizeIncrement;
 }
+
+/** Whether the hedge is too far off to keep selling: more than one order's worth beyond the rebalancing band. */
+export const hedgeBehind = (p: { target: number; notional: number; position: number; spot: number; allowed: number }): boolean =>
+  Math.abs(p.target - p.position) * p.spot > HEDGE_BAND * p.notional + p.allowed;

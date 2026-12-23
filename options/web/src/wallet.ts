@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createPublicClient, createWalletClient, custom, defineChain, http, parseAbi, parseEventLogs, zeroAddress, type Address } from "viem";
 import { challengesAbi, deskAbi, settled } from "../../server/src/abi.ts";
-import { api, type Quote, type State } from "./api.ts";
+import { api, Plain, type Quote, type State } from "./api.ts";
 
 export interface Wallet { id: string; name: string; icon: string | null; provider: any }
 
@@ -35,6 +35,8 @@ export function useAccount(state: State | null) {
   const [address, setAddress] = useState<Address | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
   const [gas, setGas] = useState<bigint | null>(null);
+  /** Payouts the dollar token refused to deliver, by contract. Almost always zero. */
+  const [kept, setKept] = useState({ desk: 0, challenges: 0 });
 
   const chain = state && defineChain({
     id: state.chainId, name: "Ink Sepolia",
@@ -70,10 +72,14 @@ export function useAccount(state: State | null) {
   async function refresh() {
     if (!state || !address) return;
     try {
-      const [held, eth] = await Promise.all([
+      const owed = { functionName: "owed", args: [address] } as const;
+      const [held, eth, fromDesk, fromBets] = await Promise.all([
         pub().readContract({ address: state.usd, abi: usdAbi, functionName: "balanceOf", args: [address] }),
         pub().getBalance({ address }),
+        pub().readContract({ address: state.desk, abi: deskAbi, ...owed }),
+        pub().readContract({ address: state.challenges.address, abi: challengesAbi, ...owed }),
       ]);
+      setKept({ desk: Number(fromDesk) / 1e6, challenges: Number(fromBets) / 1e6 });
       setBalance(Number(held) / 1e6);
       setGas(eth);
     } catch { /* keep the last balance until the next try */ }
@@ -92,9 +98,11 @@ export function useAccount(state: State | null) {
     setAddress(null);
     setBalance(null);
     setGas(null);
+    setKept({ desk: 0, challenges: 0 });
   }
 
-  async function send(request: any) {
+  /** Checks a transaction, asks the wallet for it and waits until it is done. `sent` runs once the wallet has agreed. */
+  async function send(request: any, sent = () => {}) {
     const client = createWalletClient({ chain: chain!, account: address!, transport: custom(wallet!.provider) });
     if ((await client.getChainId()) !== chain!.id) {
       await client.switchChain({ id: chain!.id }).catch(async (e) => {
@@ -104,8 +112,10 @@ export function useAccount(state: State | null) {
       });
     }
     const { request: checked } = await settled(() => pub().simulateContract({ ...request, account: address! }), 4);
-    const receipt = await pub().waitForTransactionReceipt({ hash: await client.writeContract(checked as any) });
-    if (receipt.status !== "success") throw new Error("The transaction failed");
+    const hash = await client.writeContract(checked as any);
+    sent();
+    const receipt = await pub().waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") throw new Plain("That took too long to confirm, so it did not go through. No money left your wallet except the network fee. Try again.");
     return receipt;
   }
 
@@ -124,7 +134,7 @@ export function useAccount(state: State | null) {
   }
 
   async function buy(query: string, budget: number, shown: { up: boolean; breakEven: number }, step: (text: string) => void) {
-    if (buying.current) throw new Error("Finish the purchase that is already open in your wallet first.");
+    if (buying.current) throw new Plain("Finish the purchase that is already open in your wallet first.");
     buying.current = true;
     try {
       return await purchase(query, budget, shown, step);
@@ -139,21 +149,23 @@ export function useAccount(state: State | null) {
     // Ask again: the price on screen may have expired while the wallet was open.
     const { quote, signature, breakEven } = await api<Quote>(`quote?${query}&buyer=${address}`);
     if ((breakEven - shown.breakEven) * (shown.up ? 1 : -1) > 0.005 * shown.breakEven) {
-      throw new Error("The price moved while you were deciding. Check the new numbers and try again.");
+      throw new Plain("The price moved while you were deciding. Check the new numbers and try again.");
     }
     step(`${confirm} the purchase in your wallet`);
     const args = Object.fromEntries(Object.entries(quote).map(([k, v]) => [k, typeof v === "string" && k !== "buyer" ? BigInt(v) : v]));
-    const { logs } = await send({ address: state!.desk, abi: deskAbi, functionName: "buy", args: [args, signature] });
+    const { logs } = await send({ address: state!.desk, abi: deskAbi, functionName: "buy", args: [args, signature] }, () => step(WAITING));
     await refresh();
     return String(parseEventLogs({ abi: deskAbi, logs, eventName: "Bought" })[0].args.id);
   }
 
   /** Closes an option early at the newest price. Returns what it paid. */
-  async function cashOut(id: string, atLeast: number) {
+  async function cashOut(id: string, atLeast: number, step: (text: string) => void) {
     const { offer, signature, value } = await api<{ offer: Record<string, string>; signature: string; value: number }>(`cashout?id=${id}`);
-    if (value < atLeast * 0.98) throw new Error(`The price moved. It is now worth $${value.toFixed(2)}, try again if you still want to.`);
+    // Moves of a cent or two happen every second. Anything a person would notice needs their yes again.
+    if (value < atLeast * 0.995 - 0.01) throw new Plain(`The price moved. You would now get $${value.toFixed(2)}. Try again if you still want to.`);
+    step(`Confirm in your wallet: you get $${value.toFixed(2)}`);
     const args = Object.fromEntries(Object.entries(offer).map(([k, v]) => [k, BigInt(v)]));
-    await send({ address: state!.desk, abi: deskAbi, functionName: "cashOut", args: [args, signature] });
+    await send({ address: state!.desk, abi: deskAbi, functionName: "cashOut", args: [args, signature] }, () => step(WAITING));
     await refresh();
     return value;
   }
@@ -164,14 +176,14 @@ export function useAccount(state: State | null) {
     const stake = BigInt(Math.round(c.stake * 1e6));
     step(`${await allow(state!.challenges.address, stake, step)} the bet in your wallet`);
     const args = [c.marketId, c.up, stake, c.duration, c.joinWindow, c.opponent || zeroAddress];
-    const { logs } = await send({ ...bets(), functionName: "create", args });
+    const { logs } = await send({ ...bets(), functionName: "create", args }, () => step(WAITING));
     await refresh();
     return String(parseEventLogs({ abi: challengesAbi, logs, eventName: "Created" })[0].args.id);
   }
 
   async function acceptChallenge(id: number, stake: number, step: (text: string) => void) {
     step(`${await allow(state!.challenges.address, BigInt(Math.round(stake * 1e6)), step)} the bet in your wallet`);
-    await send({ ...bets(), functionName: "accept", args: [BigInt(id)] });
+    await send({ ...bets(), functionName: "accept", args: [BigInt(id)] }, () => step(WAITING));
     await refresh();
   }
 
@@ -180,8 +192,16 @@ export function useAccount(state: State | null) {
     await refresh();
   }
 
-  return { wallets, address, balance, gas, connect, disconnect, mint, buy, cashOut, createChallenge, acceptChallenge, cancelChallenge };
+  /** Collects payouts that could not be delivered before. */
+  async function collect() {
+    if (kept.desk) await send({ address: state!.desk, abi: deskAbi, functionName: "claim", args: [address!] });
+    if (kept.challenges) await send({ ...bets(), functionName: "claim", args: [address!] });
+    await refresh();
+  }
+
+  return { wallets, address, balance, gas, kept: kept.desk + kept.challenges, connect, disconnect, mint, buy, cashOut, collect, createChallenge, acceptChallenge, cancelChallenge };
 }
+const WAITING = "Sent. Waiting for the network to confirm";
 export type Account = ReturnType<typeof useAccount>;
 
 const rejected = (e: any): boolean => e?.code === 4001 || e?.name === "UserRejectedRequestError" || (e?.cause ? rejected(e.cause) : false);
@@ -189,13 +209,18 @@ const errorName = (e: any): string | undefined => e?.data?.errorName ?? (e?.caus
 
 export function explain(e: any): string {
   if (rejected(e)) return "Cancelled in your wallet.";
+  if (e instanceof Plain) return e.message;
   const name = errorName(e);
   if (name === "QuoteExpired") return "That price ran out before you confirmed. Try again.";
   if (name === "OverLimit" || name === "ReserveTooLow") return "This market is sold out for now. Try a smaller amount.";
   if (name === "AlreadyClosed" || name === "AlreadyExpired") return "This one has already ended.";
   if (name === "WrongStatus" || name === "JoinClosed") return "Someone got there first, or this bet has closed.";
   if (name === "NotInvited") return "This bet is for someone else.";
+  if (name === "BuyingPaused" || name === "NewBetsPaused") return "New bets are paused right now. Running ones still pay out.";
+  if (name === "SequencerDown") return "The network has only just come back. New bets open again within an hour.";
+  if (name === "BadTerms" || name === "MarketClosed") return "This bet is not on offer any more. Pick again.";
   if (name === "StalePrice") return "The price feed is behind. Try again in a minute.";
   if (/insufficient funds|exceeds the balance/i.test(e?.message ?? "")) return "You need a little test ETH for network fees.";
-  return e?.shortMessage ?? e?.message ?? "Something went wrong. Try again.";
+  console.error(e);
+  return "Something went wrong. Check your wallet to see if it went through before you try again.";
 }

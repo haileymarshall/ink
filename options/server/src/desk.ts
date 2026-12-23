@@ -1,13 +1,13 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { Address } from "viem";
-import { deskAbi, feedAbi, hubAbi } from "./abi.ts";
-import { account, config, desk, message, pub, send } from "./chain.ts";
+import { deskAbi, feedAbi, hubAbi, oldDeskAbi } from "./abi.ts";
+import { account, config, hedger, quoter, desk, message, pub, send } from "./chain.ts";
 import { challenges, type Challenge } from "./challenges.ts";
 import * as cfg from "./config.ts";
 import { feedDue, type Feed } from "./feeds.ts";
-import { hedgeOrder, optionValue, targetPosition, type OpenOption } from "./hedge.ts";
+import { hedgeBehind, hedgeOrder, optionValue, targetPosition, type OpenOption } from "./hedge.ts";
 import * as nado from "./nado.ts";
-import { roundAt, type Round } from "./rounds.ts";
+import { inForce, phaseOf, priceProof, type Round } from "./rounds.ts";
 
 export interface Market extends cfg.MarketConfig {
   id: number;
@@ -17,8 +17,14 @@ export interface Market extends cfg.MarketConfig {
   betFeed: Feed;
   open: boolean;
   betsOpen: boolean;
+  /** The oldest price the contract settles at, in seconds. */
+  maxPriceAge: number;
+  betMaxAge: number;
   spot: number;
+  /** When Nado last updated `spot`, in seconds. Zero until it has: before that, `spot` is the feed's price. */
+  spotAt: number;
   vol: number;
+  volAt: number;
   hourly: nado.Candle[];
   target: number;
   sold: number;
@@ -36,6 +42,7 @@ interface Tracked extends OpenOption {
   openedAt: number | null;
   settlementPrice: number | null;
   payout: number | null;
+  phase: number;
 }
 
 export const markets: Market[] = [];
@@ -48,15 +55,29 @@ const books = [config.desk, ...(config.oldDesk ? [config.oldDesk] : [])].map((ad
 }));
 export const allOptions = () => books.flatMap((b) => b.options).sort((a, b) => (a.openedAt ?? 0) - (b.openedAt ?? 0));
 const feeds = new Map<Address, Feed>();
-export const status = { now: 0, pricedAt: 0, paused: false, freeReserve: 0n, locked: 0n, usd: "0x" as Address };
-let products: Map<number, nado.Product>;
+export const status = {
+  now: 0, paused: false, freeReserve: 0n, locked: 0n, usd: "0x" as Address,
+  /** Dollars of risk that may still be sold today, and lost on early closes. */
+  riskLeft: 0, buyBackLeft: 0,
+};
+let products: Map<number, nado.Product> | null = null;
+
+const wall = () => Date.now() / 1000;
+export const fresh = (m: Market) => wall() - m.spotAt < cfg.MAX_SPOT_AGE;
+/** Why no price should be signed for a market right now, or null when all is well. */
+export function notReady(m: Market): string | null {
+  if (wall() - status.now > cfg.MAX_CHAIN_LAG) return "The network is behind right now, try again shortly";
+  if (!fresh(m) || wall() - m.volAt > cfg.MAX_VOL_AGE) return "Prices are not up to date, try again shortly";
+  return null;
+}
 
 // The contract does not store when an option was bought, so remember when it was first seen.
 function loadOpened(address: Address): Record<string, number> {
   try {
     return JSON.parse(readFileSync(openedFile(address), "utf8"));
   } catch (e: any) {
-    if (e.code !== "ENOENT") throw e;
+    // Only used to show how long ago something was bought, so never a reason not to start.
+    if (e.code !== "ENOENT") console.error(`${openedFile(address).pathname}: ${message(e)}`);
     return {};
   }
 }
@@ -64,42 +85,54 @@ function openedFile(address: Address) {
   return new URL(`../data/opened-${address}.json`, import.meta.url);
 }
 
-export const toRound = (r: readonly [bigint, bigint, bigint, bigint, bigint]): Round => ({ id: r[0], price: r[1], updatedAt: Number(r[3]) });
+export const toRound = (r: readonly [bigint, bigint, bigint, bigint, bigint]): Round => ({
+  id: r[0], price: r[1], observedAt: Number(r[2]), updatedAt: Number(r[3]),
+});
+/** Reads the rounds of one feed. */
+export function reader(address: Address) {
+  const feed = { address, abi: feedAbi } as const;
+  return {
+    latest: async () => toRound(await pub.readContract({ ...feed, functionName: "latestRoundData" })),
+    get: async (id: bigint) => toRound(await pub.readContract({ ...feed, functionName: "getRoundData", args: [id] })),
+  };
+}
 
+/** Reads the contracts. Needs the network but never Nado, so that payouts start whatever state Nado is in. */
 export async function init() {
-  const [chainId, usd, count, betCount, info] = await Promise.all([
+  const [chainId, usd, count, betCount, signer] = await Promise.all([
     pub.getChainId(),
     pub.readContract({ ...desk, functionName: "usd" }),
     pub.readContract({ ...desk, functionName: "marketCount" }),
     pub.readContract({ ...challenges, functionName: "marketCount" }),
-    nado.products(config.gateway),
+    pub.readContract({ ...desk, functionName: "quoter" }),
   ]);
   if (chainId !== cfg.CHAIN_ID) throw new Error("RPC_URL is not Ink Sepolia");
   if (count !== betCount) throw new Error("the two contracts list different markets");
+  if (signer !== quoter.address) throw new Error("QUOTER_KEY is not the key this contract accepts prices from");
   status.usd = usd;
-  products = info;
   await Promise.all(
     cfg.MARKETS.slice(0, Number(count)).map(async (m, id) => {
-      const [[feed, , open], [betFeed, , betsOpen]] = await Promise.all([
+      const [[feed, maxPriceAge, , , open], [betFeed, betMaxAge, betsOpen]] = await Promise.all([
         pub.readContract({ ...desk, functionName: "markets", args: [BigInt(id)] }),
         pub.readContract({ ...challenges, functionName: "markets", args: [BigInt(id)] }),
       ]);
       markets[id] = {
-        ...m, id, open, betsOpen, feed: await track(feed), betFeed: await track(betFeed), spot: 0, vol: 0, hourly: [],
-        target: 0, sold: 0, position: 0, hedgeError: null,
+        ...m, id, open, betsOpen, feed: await track(feed), betFeed: await track(betFeed), maxPriceAge, betMaxAge,
+        spot: 0, spotAt: 0, vol: cfg.MIN_VOL, volAt: 0, hourly: [], target: 0, sold: 0, position: 0, hedgeError: "starting up",
       };
     }),
   );
   if (config.oldDesk) {
     // Old options are paid from the feeds listed here, so both contracts must agree on them.
-    const old = { address: config.oldDesk, abi: deskAbi } as const;
+    const old = { address: config.oldDesk, abi: oldDeskAbi } as const;
     const listed = Number(await pub.readContract({ ...old, functionName: "marketCount" }));
     for (let id = 0; id < listed; id++) {
       const [feed] = await pub.readContract({ ...old, functionName: "markets", args: [BigInt(id)] });
       if (feed !== markets[id].feed.address) throw new Error(`the old contract uses another feed for ${markets[id].symbol}`);
     }
   }
-  await Promise.all([refreshPrices(), refreshHistory(), refreshDesk()]);
+  await refreshClock();
+  await refreshDesk();
 }
 
 async function track(address: Address): Promise<Feed> {
@@ -115,57 +148,81 @@ async function ownHub(feed: Address): Promise<Address | null> {
   return owner === account.address ? hub : null;
 }
 
-export async function refreshPrices() {
+/** The network's clock and its own price feeds. Payouts depend on this and nothing else. */
+export async function refreshClock() {
   const tracked = [...feeds.values()];
-  const [block, prices, rounds] = await Promise.all([
+  const [block, rounds] = await Promise.all([
     pub.getBlock(),
-    nado.indexPrices(config.archive, markets.map((m) => m.productId)),
-    Promise.all(tracked.map((f) => pub.readContract({ address: f.address, abi: feedAbi, functionName: "latestRoundData" }))),
+    Promise.allSettled(tracked.map((f) => pub.readContract({ address: f.address, abi: feedAbi, functionName: "latestRoundData" }))),
   ]);
   status.now = Math.max(status.now, Number(block.timestamp));
-  for (const m of markets) m.spot = prices.get(m.productId)!;
-  tracked.forEach((f, i) => Object.assign(f, { round: rounds[i][0], price: Number(rounds[i][1]) / 1e8, at: Number(rounds[i][3]) }));
-  status.pricedAt = Date.now();
+  tracked.forEach((f, i) => {
+    const r = rounds[i];
+    if (r.status === "fulfilled") Object.assign(f, { round: r.value[0], price: Number(r.value[1]) / 1e8, at: Number(r.value[3]) });
+  });
+  // Until Nado answers, show the last price the network knows.
+  for (const m of markets) if (!m.spotAt) m.spot = m.feed.price || m.betFeed.price;
 }
 
+export async function refreshPrices() {
+  const prices = await nado.indexPrices(config.archive, markets.map((m) => m.productId));
+  for (const m of markets) {
+    const p = prices.get(m.productId);
+    if (p && p.at >= m.spotAt) Object.assign(m, { spot: p.price, spotAt: p.at });
+  }
+}
+
+/** Hourly prices and volatility, one market at a time so that Nado does not turn us away. */
 export async function refreshHistory() {
-  await Promise.all(
-    markets.map(async (m) => {
-      m.hourly = await nado.candles(config.archive, m.productId, 3600, nado.VOL_HOURS + 14);
-      m.vol = Math.max(cfg.MIN_VOL, nado.recentVol(m.hourly, Date.now() / 1000));
-    }),
-  );
+  const failed: string[] = [];
+  for (const m of markets) {
+    try {
+      m.hourly = await nado.queued(() => nado.candles(config.archive, m.productId, 3600, nado.VOL_HOURS + 74));
+      m.vol = Math.max(cfg.MIN_VOL, nado.recentVol(m.hourly, wall(), m.spotAt ? m.spot : undefined));
+      m.volAt = wall();
+    } catch (e) {
+      failed.push(`${m.symbol} ${message(e)}`);
+    }
+  }
+  if (failed.length) throw new Error(`${failed.length} markets failed, first ${failed[0]}`);
 }
 
 export async function refreshDesk() {
-  const [paused, free, locked] = await Promise.all([
+  const [paused, free, locked, limits, [risk, loss]] = await Promise.all([
     pub.readContract({ ...desk, functionName: "paused" }),
     pub.readContract({ ...desk, functionName: "freeReserve" }),
     pub.readContract({ ...desk, functionName: "locked" }),
+    pub.readContract({ ...desk, functionName: "limits" }),
+    pub.readContract({ ...desk, functionName: "dailyUse" }),
   ]);
-  Object.assign(status, { paused, freeReserve: free, locked });
-  await Promise.all(books.map(refreshBook));
+  Object.assign(status, { paused, freeReserve: free, locked, riskLeft: Number(limits[6] - risk) / 1e6, buyBackLeft: Number(limits[7] - loss) / 1e6 });
+  for (const done of await Promise.allSettled(books.map(refreshBook))) if (done.status === "rejected") throw done.reason;
 }
 
 async function refreshBook(book: (typeof books)[number]) {
   const desk = { address: book.address, abi: deskAbi } as const;
+  const old = book.address === config.oldDesk ? ({ address: book.address, abi: oldDeskAbi } as const) : null;
   const { options, opened } = book;
   const count = await pub.readContract({ ...desk, functionName: "optionCount" });
   const unfinished = Array.from({ length: Number(count) }, (_, i) => i).filter((i) => !options[i]?.closed);
   let added = false;
   await Promise.all(
     unfinished.map(async (i) => {
-      const o = await pub.readContract({ ...desk, functionName: "getOption", args: [BigInt(i)] });
+      const o = old
+        ? { ...(await pub.readContract({ ...old, functionName: "getOption", args: [BigInt(i)] })), phase: 0 }
+        : await pub.readContract({ ...desk, functionName: "getOption", args: [BigInt(i)] });
       let settlementPrice: number | null = null;
       let payout: number | null = null;
       let cashedOut = false;
-      if (o.closed && book.address === config.desk) {
+      if (o.closed && !old) {
         const paid = await pub.readContract({ ...desk, functionName: "cashedOut", args: [BigInt(i)] });
         cashedOut = paid > 0n;
         if (cashedOut) payout = Number(paid) / 1e6;
       }
       if (o.closed && !cashedOut) {
-        const price = await pub.readContract({ ...desk, functionName: "settlementPrice", args: [BigInt(o.marketId), BigInt(o.expiry)] });
+        const price = old
+          ? await pub.readContract({ ...old, functionName: "settlementPrice", args: [BigInt(o.marketId), BigInt(o.expiry)] })
+          : await pub.readContract({ ...desk, functionName: "settlementPrice", args: [BigInt(i)] });
         if (price > 0n) {
           settlementPrice = Number(price) / 1e8;
           payout = Number(await pub.readContract({ ...desk, functionName: "payoutAt", args: [BigInt(i), price] })) / 1e6;
@@ -179,18 +236,22 @@ async function refreshBook(book: (typeof books)[number]) {
   );
   if (added) {
     mkdirSync(new URL(".", openedFile(book.address)), { recursive: true });
-    writeFileSync(openedFile(book.address), JSON.stringify(opened));
+    // Written beside it first, so that a crash cannot leave half a file.
+    const next = new URL(`${openedFile(book.address).href}.new`);
+    writeFileSync(next, JSON.stringify(opened));
+    renameSync(next, openedFile(book.address));
   }
 }
 
 /** Keeps test feeds close to the market. Chainlink feeds look after themselves. */
 export async function publishTestFeeds(bets: Challenge[]) {
-  const open = allOptions().filter((o) => !o.closed);
-  const due = markets.flatMap((m) =>
+  const waiting = allOptions().filter((o) => !o.closed && o.desk === config.oldDesk);
+  // An old price must never decide a bet, so without a new one nothing is published.
+  const due = markets.filter(fresh).flatMap((m) =>
     [...new Set([m.feed, m.betFeed])]
       .filter((f) => {
         const forOptions = f === m.feed;
-        const ends = forOptions ? open.filter((o) => o.marketId === m.id).map((o) => o.expiry) : [];
+        const ends = forOptions ? waiting.filter((o) => o.marketId === m.id).map((o) => o.expiry) : [];
         return f.hub && feedDue(f, m.spot, status.now, forOptions, ends, f === m.betFeed ? bets.filter((b) => b.marketId === m.id) : []);
       })
       .map((f) => ({ ...f, spot: m.spot })),
@@ -202,45 +263,49 @@ export async function publishTestFeeds(bets: Challenge[]) {
   }
 }
 
+/** Whether the position on Nado is too far from what was sold, counting sales since the last look. */
+export function behind(m: Market): boolean {
+  const open = allOptions().filter((o) => !o.closed && o.marketId === m.id);
+  const { units, notional } = targetPosition(open, m.spot, m.vol, status.now);
+  return hedgeBehind({ target: units, notional, position: m.position, spot: m.spot, allowed: cfg.MAX_HEDGE_GAP });
+}
+
 export async function hedge() {
   let held: Map<number, bigint> | null = null;
-  let failure: string | null = null;
+  let failure = "the hedge account has no funds yet";
   try {
-    held = await nado.positions(config.gateway, account.address);
-    if (!held) failure = "hedge account has no funds yet";
+    products ??= await nado.products(config.gateway);
+    held = await nado.positions(config.gateway, hedger.address);
   } catch (e) {
     failure = message(e);
   }
-  const options = allOptions();
   for (const m of markets) {
-    const open = options.filter((o) => !o.closed && o.marketId === m.id);
-    const { units, notional } = targetPosition(open, m.spot, m.vol, status.now);
-    m.target = units;
-    m.sold = notional;
-    if (!held) {
-      m.hedgeError = failure;
-      continue;
-    }
-    const position = held.get(m.productId) ?? 0n;
-    m.position = Number(position) / 1e18;
-    const info = products.get(m.productId)!;
-    const amount = hedgeOrder({ target: units, notional, position, spot: m.spot, ...info });
-    if (amount === 0n) {
-      m.hedgeError = null;
-      continue;
-    }
-    try {
-      const limit = m.spot * (amount > 0n ? 1 + cfg.HEDGE_SLIPPAGE : 1 - cfg.HEDGE_SLIPPAGE);
-      const order = nado.buildOrder({ owner: account.address, amount, limit, priceIncrement: info.priceIncrement, now: Date.now() });
-      await nado.placeOrder(config.gateway, account, m.productId, order);
-      const after = (await nado.positions(config.gateway, account.address))?.get(m.productId) ?? 0n;
-      console.log(`hedge ${m.symbol}: ordered ${Number(amount) / 1e18}, position ${m.position} -> ${Number(after) / 1e18}`);
-      m.position = Number(after) / 1e18;
-      m.hedgeError = after === position ? "order did not fill within the price limit" : null;
-    } catch (e) {
-      m.hedgeError = message(e);
-    }
+    const was = m.hedgeError;
+    m.hedgeError = held ? await hedgeOne(m, held.get(m.productId) ?? 0n).catch(message) : failure;
+    if (m.hedgeError !== was && was !== "starting up") console.error(`hedge ${m.symbol}: ${m.hedgeError ?? "working again"}`);
   }
+}
+
+/** Brings one market's position in line. Returns what is wrong, or null. */
+async function hedgeOne(m: Market, position: bigint): Promise<string | null> {
+  m.position = Number(position) / 1e18;
+  const open = allOptions().filter((o) => !o.closed && o.marketId === m.id);
+  const { units, notional } = targetPosition(open, m.spot, m.vol, status.now);
+  m.sold = notional;
+  if (!fresh(m) || !m.volAt) return "waiting for a fresh price"; // never trade on an old one
+  m.target = units;
+  const info = products!.get(m.productId);
+  if (!info) return "Nado does not list this market";
+  const order = (held: bigint) => hedgeOrder({ target: units, notional, position: held, spot: m.spot, ...info });
+  const amount = order(position);
+  if (amount === 0n) return null;
+  const limit = m.spot * (amount > 0n ? 1 + cfg.HEDGE_SLIPPAGE : 1 - cfg.HEDGE_SLIPPAGE);
+  await nado.placeOrder(config.gateway, hedger, m.productId, nado.buildOrder({ owner: hedger.address, amount, limit, priceIncrement: info.priceIncrement, now: Date.now() }));
+  const after = (await nado.positions(config.gateway, hedger.address))?.get(m.productId) ?? 0n;
+  console.log(`hedge ${m.symbol}: ordered ${Number(amount) / 1e18}, position ${m.position} -> ${Number(after) / 1e18}`);
+  m.position = Number(after) / 1e18;
+  if (after === position) return "order did not fill within the price limit";
+  return order(after) === 0n ? null : "only part of the order was filled";
 }
 
 export async function settleExpired() {
@@ -255,31 +320,38 @@ export async function settleExpired() {
 }
 
 async function settleOne(o: Tracked) {
-  const desk = { address: o.desk, abi: deskAbi } as const;
+  if (o.desk === config.oldDesk) return settleOld(o);
+  const m = markets[o.marketId];
+  const feed = reader(m.feed.address);
+  const { rounds, price } = await priceProof(o.phase, o.expiry, m.maxPriceAge, await feed.latest(), feed.get);
+  // The contract checks the proof too, and only refunds when there really is no price.
+  await send({ ...desk, functionName: price === null ? "refund" : "settle", args: [o.id, rounds] });
+  console.log(price === null ? `refunded option ${o.key}` : `settled option ${o.key} at ${Number(price) / 1e8}`);
+}
+
+/** The replaced contract wants the price recorded first, and proof that a later one exists. */
+async function settleOld(o: Tracked) {
+  const old = { address: o.desk, abi: oldDeskAbi } as const;
   const key = [BigInt(o.marketId), BigInt(o.expiry)] as const;
-  let price = await pub.readContract({ ...desk, functionName: "settlementPrice", args: key });
-  if (price === 0n) {
-    if (status.now > o.expiry + 7 * 86400) {
-      await send({ ...desk, functionName: "refund", args: [o.id] });
-      console.log(`refunded option ${o.key}`);
-      return;
+  if ((await pub.readContract({ ...old, functionName: "settlementPrice", args: key })) === 0n) {
+    const feed = reader(markets[o.marketId].feed.address);
+    const latest = await feed.latest();
+    if (latest.updatedAt <= o.expiry) return; // the feed has not published since
+    try {
+      await send({ ...old, functionName: "recordPrice", args: [...key, await inForce(phaseOf(latest.id), o.expiry, latest, feed.get)] });
+    } catch (e) {
+      if (status.now <= o.expiry + 7 * 86400) throw e;
+      await send({ ...old, functionName: "refund", args: [o.id] });
+      return void console.log(`refunded option ${o.key}`);
     }
-    const feed = { address: markets[o.marketId].feed.address, abi: feedAbi } as const;
-    const latest = toRound(await pub.readContract({ ...feed, functionName: "latestRoundData" }));
-    const round = await roundAt(o.expiry, latest, async (id) =>
-      toRound(await pub.readContract({ ...feed, functionName: "getRoundData", args: [id] })),
-    );
-    if (!round) return; // the feed has not published since expiry
-    await send({ ...desk, functionName: "recordPrice", args: [...key, round.id] });
-    price = round.price;
   }
-  await send({ ...desk, functionName: "settle", args: [o.id] });
-  console.log(`settled option ${o.key} at ${Number(price) / 1e8}`);
+  await send({ ...old, functionName: "settle", args: [o.id] });
+  console.log(`settled option ${o.key}`);
 }
 
 /** What we pay, in dollars, to close an option now. Null when it cannot be closed early. */
 export function cashOutValue(o: Tracked): number | null {
-  if (o.closed || o.desk !== config.desk || o.expiry - status.now < cfg.CASH_OUT_STOP) return null;
+  if (o.closed || o.desk !== config.desk || status.paused || o.expiry - status.now < cfg.CASH_OUT_STOP) return null;
   const m = markets[o.marketId];
   const cents = Math.floor(optionValue(o, m.spot, m.vol, status.now) * (1 - cfg.CASH_OUT_FEE) * 100);
   return cents > 0 ? cents / 100 : null;

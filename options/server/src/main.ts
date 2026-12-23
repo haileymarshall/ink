@@ -1,15 +1,20 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname } from "node:path";
 import { isAddress, type Address } from "viem";
 import { buyBackTypes, quoteTypes } from "./abi.ts";
-import { account, config, loop, message } from "./chain.ts";
+import { expiryFor, reportsBetween } from "./calendar.ts";
+import { config, loop, message, quoter } from "./chain.ts";
 import * as bets from "./challenges.ts";
 import * as cfg from "./config.ts";
 import * as desk from "./desk.ts";
+import { cache, limiter } from "./limits.ts";
 import * as nado from "./nado.ts";
 import { makeTerms } from "./quote.ts";
+
+/** Longest an option may run in the contract, less a margin. */
+const MAX_RUN = 12 * 86400 - 3600;
 
 const allowUnhedged = process.env.ALLOW_UNHEDGED === "1";
 const { markets, status } = desk;
@@ -36,13 +41,18 @@ async function quote(params: URLSearchParams) {
   }
   if (!isAddress(buyer)) throw new Refused("Connect a wallet first");
   if (status.paused || !m.open) throw new Refused("Sales are paused");
-  if (Date.now() - status.pricedAt > 30_000) throw new Refused("Prices are not up to date, try again shortly");
+  const wait = desk.notReady(m);
+  if (wait) throw new Refused(wait);
   if (Math.abs(m.feed.price / m.spot - 1) > cfg.MAX_FEED_GAP) throw new Refused("Price sources disagree right now, try again shortly");
-  if (m.hedgeError && !allowUnhedged) throw new Refused("Sales are paused while hedging is down");
+  if (!allowUnhedged && (m.hedgeError || desk.behind(m))) throw new Refused("Sales are paused while the protection on Nado catches up");
+  const expiry = expiryFor(status.now, days, m.marketHours);
+  if (!expiry || expiry - status.now > MAX_RUN) throw new Refused("The market is closed around then, pick another length");
+  if (reportsBetween(m.reports, status.now, expiry)) throw new Refused(`${m.name} may report results before then, so bets on it are paused`);
 
-  const terms = makeTerms({ isCall: side === "up", spot: m.spot, vol: m.vol, budget, days, now: status.now, strikeStep: m.strikeStep, markup: m.markup });
+  const terms = makeTerms({ isCall: side === "up", spot: m.spot, vol: m.vol, budget, expiry, now: status.now, strikeStep: m.strikeStep, markup: m.markup });
+  if (Number(terms.maxPayout - terms.premium) / 1e6 > status.riskLeft) throw new Refused("Today's limit has been reached. Try a smaller amount, or come back later");
   if (status.freeReserve + terms.premium < terms.maxPayout) throw new Refused("Sold out for now");
-  const { breakEven, capPrice, ...rest } = terms;
+  const { breakEven, capPrice, chance, ...rest } = terms;
   const q = {
     buyer: buyer as Address,
     marketId: BigInt(m.id),
@@ -50,13 +60,13 @@ async function quote(params: URLSearchParams) {
     deadline: BigInt(status.now + cfg.QUOTE_SECONDS),
     nonce: BigInt(`0x${randomBytes(16).toString("hex")}`),
   };
-  const signature = await account.signTypedData({
+  const signature = await quoter.signTypedData({
     domain,
     types: quoteTypes,
     primaryType: "Quote",
     message: q,
   });
-  return { quote: q, signature, spot: m.spot, breakEven, capPrice };
+  return { quote: q, signature, spot: m.spot, breakEven, capPrice, chance, markup: m.markup };
 }
 
 async function cashOut(params: URLSearchParams) {
@@ -64,29 +74,31 @@ async function cashOut(params: URLSearchParams) {
   if (!o) throw new Refused("Unknown option");
   if (o.closed) throw new Refused("This option is already closed");
   if (status.paused) throw new Refused("Cashing out is paused");
-  if (Date.now() - status.pricedAt > 30_000) throw new Refused("Prices are not up to date, try again shortly");
+  const wait = desk.notReady(markets[o.marketId]);
+  if (wait) throw new Refused(wait);
   const value = desk.cashOutValue(o);
   if (value === null) throw new Refused("This one can no longer be cashed out early");
+  if (value - Number(o.premium) / 1e6 > status.buyBackLeft) {
+    throw new Refused("Today's limit for cashing out with a profit has been reached. Try again later. It still pays out in full at the end");
+  }
   const offer = { id: o.id, amount: BigInt(Math.round(value * 1e6)), deadline: BigInt(status.now + cfg.CASH_OUT_SECONDS) };
-  const signature = await account.signTypedData({ domain, types: buyBackTypes, primaryType: "BuyBack", message: offer });
+  const signature = await quoter.signTypedData({ domain, types: buyBackTypes, primaryType: "BuyBack", message: offer });
   return { offer, signature, value };
 }
 
-const INTERVALS: Record<string, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400 };
-const cached = new Map<string, { at: number; data: Promise<nado.Candle[]> }>();
+/** Length in seconds, and how long an answer stays good. */
+const INTERVALS: Record<string, [number, number]> = {
+  "1m": [60, 10_000], "5m": [300, 20_000], "15m": [900, 30_000], "1h": [3600, 60_000], "4h": [14400, 120_000], "1d": [86400, 300_000],
+};
+const charts = cache<nado.Candle[]>(15_000, 3600_000);
 
 function candles(params: URLSearchParams) {
   const m = market(params);
   const interval = params.get("interval") ?? "1h";
-  const seconds = Object.hasOwn(INTERVALS, interval) ? INTERVALS[interval] : null;
-  if (!seconds) throw new Refused("Unknown interval");
-  const key = `${m.symbol}:${interval}`;
-  const hit = cached.get(key);
-  if (hit && Date.now() - hit.at < 10_000) return hit.data;
-  const data = nado.candles(config.archive, m.productId, seconds, 400);
-  data.catch(() => cached.delete(key));
-  cached.set(key, { at: Date.now(), data });
-  return data;
+  const known = Object.hasOwn(INTERVALS, interval) ? INTERVALS[interval] : null;
+  if (!known) throw new Refused("Unknown interval");
+  if (interval === "1h" && m.hourly.length) return m.hourly; // already loaded for pricing
+  return charts(`${m.symbol}:${interval}`, known[1], () => nado.queued(() => nado.candles(config.archive, m.productId, known[0], 400)));
 }
 
 function state() {
@@ -94,7 +106,7 @@ function state() {
   const options = desk.allOptions();
   const finished = options.filter((o) => o.closed);
   return {
-    now: status.now, chainId: cfg.CHAIN_ID, rpcUrl: config.rpcUrl, desk: config.desk, usd: status.usd, paused: status.paused,
+    now: status.now, chainId: cfg.CHAIN_ID, rpcUrl: config.publicRpcUrl, desk: config.desk, usd: status.usd, paused: status.paused,
     days: cfg.DAYS, minBudget: cfg.MIN_BUDGET, maxBudget: cfg.MAX_BUDGET,
     freeReserve: Number(status.freeReserve) / 1e6, locked: Number(status.locked) / 1e6,
     totals: {
@@ -104,11 +116,11 @@ function state() {
       paidOut: finished.reduce((a, o) => a + (o.payout ?? 0), 0),
     },
     cashOutStop: cfg.CASH_OUT_STOP, challenges: { address: config.challenges, ...bets.terms },
-    markets: markets.map((m) => {
+    markets: markets.filter((m) => m.spot > 0).map((m) => {
       const recent = m.hourly.filter((c) => c[0] + 3600 > day);
       const before = m.hourly.findLast((c) => c[0] + 3600 <= day)?.[4] ?? recent[0]?.[1] ?? m.spot;
       return {
-        symbol: m.symbol, name: m.name, group: m.group, testFeed: m.feed.hub !== null, spot: m.spot, vol: m.vol,
+        id: m.id, symbol: m.symbol, name: m.name, open: m.open, betsOpen: m.betsOpen, stale: !desk.fresh(m), group: m.group, testFeed: m.feed.hub !== null, spot: m.spot, vol: m.vol,
         change: m.spot / before - 1,
         high: Math.max(m.spot, ...recent.map((c) => c[2])),
         low: Math.min(m.spot, ...recent.map((c) => c[3])),
@@ -141,16 +153,39 @@ const json = (res: ServerResponse, code: number, body: unknown) =>
     .writeHead(code, { "content-type": "application/json", "cache-control": "no-store" })
     .end(JSON.stringify(body, (_, v) => (typeof v === "bigint" ? String(v) : v)));
 
+// Behind a proxy every visitor has the proxy's address, so then the last address it added is used.
+const trustProxy = process.env.TRUST_PROXY === "1";
+const visitor = (req: IncomingMessage) =>
+  (trustProxy && String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim()) || req.socket.remoteAddress || "unknown";
+const requests = limiter(15, 90);
+const signatures = limiter(2, 20);
+const SIGNED = new Set(["/api/quote", "/api/cashout"]);
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://localhost");
     if (req.method !== "GET") return json(res, 405, { error: "GET only" });
+    if (url.pathname.startsWith("/api/")) {
+      const who = visitor(req);
+      if (!requests(who) || (SIGNED.has(url.pathname) && !signatures(who))) return json(res, 429, { error: "Too many requests, wait a few seconds" });
+      if (!ready) return json(res, 503, { error: "Starting up, try again in a few seconds" });
+    }
     switch (url.pathname) {
       case "/api/state": return json(res, 200, state());
       case "/api/quote": return json(res, 200, await quote(url.searchParams));
       case "/api/candles": return json(res, 200, await candles(url.searchParams));
       case "/api/cashout": return json(res, 200, await cashOut(url.searchParams));
-      case "/api/challenges": return json(res, 200, bets.all.map((c) => bets.describe(c)).reverse().slice(0, 200));
+      case "/api/challenges": {
+        // The newest ones, and every one this visitor is part of.
+        const who = (url.searchParams.get("who") ?? "").toLowerCase();
+        const newest = bets.all.length - 200;
+        const theirs = (c: bets.Challenge) => who !== "" && [c.maker, c.taker, c.opponent].some((a) => a.toLowerCase() === who);
+        return json(res, 200, bets.all.filter((c, i) => i >= newest || theirs(c)).map(bets.describe).reverse());
+      }
+      case "/api/challenge": {
+        const c = bets.all[Number(url.searchParams.get("id") ?? NaN)];
+        return json(res, 200, { challenge: c ? bets.describe(c) : null });
+      }
       case "/api/option": {
         const o = desk.allOptions().find((o) => o.key === url.searchParams.get("id"));
         return json(res, 200, { option: o ? desk.describe(o) : null });
@@ -169,15 +204,25 @@ const server = createServer(async (req, res) => {
   }
 });
 
-await desk.init();
-await bets.refresh();
-await desk.hedge();
-loop("prices", 3, desk.refreshPrices);
-loop("history", 120, desk.refreshHistory);
+let ready = false;
+server.listen(config.port, "127.0.0.1", () => console.log(`listening on http://localhost:${config.port}`));
+while (!ready) {
+  try {
+    await desk.init();
+    await bets.refresh();
+    ready = true;
+  } catch (e) {
+    console.error(`starting: ${message(e)}`);
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+}
+// Each of these runs on its own. The first five need only the network: people are paid even if Nado is down.
+loop("clock", 3, desk.refreshClock);
 loop("desk", 3, desk.refreshDesk);
+loop("settlement", 5, desk.settleExpired);
 loop("challenges", 3, bets.refresh);
 loop("challenge results", 3, bets.advance);
 loop("test feeds", 3, () => desk.publishTestFeeds(bets.all));
+loop("prices", 3, desk.refreshPrices, true);
+loop("history", 120, desk.refreshHistory, true);
 loop("hedge", 15, desk.hedge);
-loop("settlement", 15, desk.settleExpired);
-server.listen(config.port, "127.0.0.1", () => console.log(`listening on http://localhost:${config.port}`));

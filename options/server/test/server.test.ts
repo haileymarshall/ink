@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cappedPrice } from "../../engine/src/pricing.ts";
+import { cappedPrice, normCdf } from "../../engine/src/pricing.ts";
+import { expiryFor, reportsBetween } from "../src/calendar.ts";
 import type { Challenge } from "../src/challenges.ts";
 import { feedDue, type Feed } from "../src/feeds.ts";
-import { hedgeOrder, optionValue, targetPosition, type OpenOption } from "../src/hedge.ts";
+import { hedgeBehind, hedgeOrder, optionValue, targetPosition, type OpenOption } from "../src/hedge.ts";
+import { cache, limiter, queue } from "../src/limits.ts";
 import { buildOrder, recentVol, subaccount, type Candle } from "../src/nado.ts";
 import { makeTerms } from "../src/quote.ts";
-import { roundAfter, roundAt, type Round } from "../src/rounds.ts";
+import { inForce, priceProof, type Round } from "../src/rounds.ts";
 
 const NOW = 1_800_000_123;
 const terms = (isCall: boolean, over = {}) =>
-  makeTerms({ isCall, spot: 47_437.2, vol: 0.5, budget: 25, days: 3, now: NOW, strikeStep: 1, markup: 0.15, ...over });
+  makeTerms({ isCall, spot: 47_437.2, vol: 0.5, budget: 25, expiry: expiryFor(NOW, 3, false)!, now: NOW, strikeStep: 1, markup: 0.15, ...over });
 
 test("a quote charges the model price plus the markup and caps the payout at 5x", () => {
   for (const isCall of [true, false]) {
@@ -68,20 +70,111 @@ test("orders are immediate-or-cancel and never cross the slippage limit", () => 
   assert.equal(buy.nonce >> 20n, 1_800_000_010_000n);
 });
 
-test("finds the round in force at any moment", async () => {
-  const base = 1n << 64n;
-  const rounds = Array.from({ length: 200 }, (_, i): Round => ({ id: base + BigInt(i + 1), price: BigInt(i), updatedAt: 1000 + i * 10 }));
-  const get = async (id: bigint) => rounds[Number(id - base) - 1] ?? { id, price: 0n, updatedAt: 0 };
-  const latest = rounds[199];
-  for (let t = 1000; t < latest.updatedAt; t += 7) {
-    const want = rounds.filter((r) => r.updatedAt <= t).at(-1);
-    assert.equal((await roundAt(t, latest, get))?.id, want?.id, `at ${t}`);
+test("finds the round in force at any moment, in any phase", async () => {
+  const phase = (p: number, count: number, from: number, every: number) =>
+    Array.from({ length: count }, (_, i): Round => ({ id: (BigInt(p) << 64n) + BigInt(i + 1), price: BigInt(p * 1000 + i), observedAt: from + i * every - 9, updatedAt: from + i * every }));
+  const old = phase(1, 137, 1000, 10);
+  const next = phase(2, 60, 2000, 10); // both publish for a while
+  const all = new Map([...old, ...next].map((r) => [r.id, r]));
+  let reads = 0;
+  const get = async (id: bigint) => { reads++; return all.get(id) ?? { id: 0n, price: 0n, observedAt: 0, updatedAt: 0 }; };
+  const latest = next.at(-1)!;
+  for (let t = 990; t < 2700; t += 7) {
+    for (const [p, rounds] of [[1, old], [2, next]] as const) {
+      const want = rounds.filter((r) => r.updatedAt <= t).at(-1)?.id ?? BigInt(p) << 64n;
+      assert.equal(await inForce(p, t, latest, get), want, `phase ${p} at ${t}`);
+      if (p === 1 && t < 2360) assert.equal(await inForce(1, t, old.at(-1)!, get), want, `phase 1 as the current one at ${t}`);
+    }
   }
-  assert.equal(await roundAt(latest.updatedAt, latest, get), null);
-  assert.equal(await roundAt(999, latest, get), null);
-  assert.equal((await roundAfter(1000, latest, get))?.price, 1n);
-  assert.equal((await roundAfter(1009, latest, get))?.price, 1n);
-  assert.equal(await roundAfter(latest.updatedAt, latest, get), null);
+  reads = 0;
+  await inForce(1, 1500, latest, get);
+  assert.ok(reads < 25, `${reads} reads`);
+
+  // The bet's own phase counts while it is fresh. Then the next one does.
+  assert.deepEqual(await priceProof(1, 2105, 30, latest, get), { rounds: [old[110].id], price: 1110n });
+  assert.deepEqual(await priceProof(1, 2505, 30, latest, get), { rounds: [old[136].id, next[50].id], price: 2050n });
+  assert.deepEqual(await priceProof(1, 2700, 30, latest, get), { rounds: [old[136].id, next[59].id], price: null });
+  assert.deepEqual(await priceProof(1, 995, 30, latest, get), { rounds: [1n << 64n, 2n << 64n], price: null });
+});
+
+test("stock options end while New York is open", () => {
+  const at = (iso: string) => Date.parse(iso) / 1000;
+  const end = (iso: string, days: number) => new Date(expiryFor(at(iso), days, true)! * 1000).toISOString().slice(0, 16);
+  assert.equal(end("2027-01-05T18:00:00Z", 1), "2027-01-06T20:00");
+  assert.equal(end("2027-01-05T23:30:00Z", 1), "2027-01-06T20:00", "a little early rather than a day late");
+  assert.equal(end("2027-01-06T00:30:00Z", 1), "2027-01-07T20:00");
+  assert.equal(end("2027-01-08T18:00:00Z", 1), "2027-01-11T20:00", "a weekend is skipped");
+  assert.equal(end("2027-01-14T18:00:00Z", 1), "2027-01-15T20:00");
+  assert.equal(end("2027-01-15T18:00:00Z", 1), "2027-01-19T20:00", "and a holiday after it");
+  assert.equal(end("2026-12-23T18:00:00Z", 1), "2026-12-28T20:00");
+  for (let t = at("2026-12-23T00:00:00Z"); t < at("2027-12-01T00:00:00Z"); t += 3 * 3600) {
+    for (const days of [1, 3, 7]) {
+      const e = expiryFor(t, days, true)!;
+      assert.ok(e >= t + days * 86400 - 4 * 3600 && e - t < 12 * 86400 - 3600, `${new Date(t * 1000).toISOString()} ${days}`);
+    }
+  }
+  assert.equal(expiryFor(at("2027-12-30T00:00:00Z"), 7, true), null, "nothing past the end of the calendar");
+  assert.equal(expiryFor(at("2027-01-08T18:00:01Z"), 1, false), at("2027-01-09T19:00:00Z"));
+});
+
+test("stocks are not sold across their results", () => {
+  const at = (iso: string) => Date.parse(iso) / 1000;
+  assert.equal(reportsBetween("most", at("2027-01-08T00:00:00Z"), at("2027-01-15T20:00:00Z")), false);
+  assert.equal(reportsBetween("most", at("2027-01-14T00:00:00Z"), at("2027-01-21T20:00:00Z")), true);
+  assert.equal(reportsBetween("most", at("2027-02-12T12:00:00Z"), at("2027-02-16T20:00:00Z")), true);
+  assert.equal(reportsBetween("most", at("2027-02-13T01:00:00Z"), at("2027-02-16T20:00:00Z")), false);
+  assert.equal(reportsBetween("nvidia", at("2027-02-13T01:00:00Z"), at("2027-02-16T20:00:00Z")), true);
+  assert.equal(reportsBetween("none", at("2027-01-01T00:00:00Z"), at("2027-12-31T00:00:00Z")), false);
+});
+
+test("the chance shown matches the model", () => {
+  for (const isCall of [true, false]) {
+    const t = terms(isCall);
+    const s = 0.5 * Math.sqrt((Number(t.expiry) - NOW) / (365 * 86400));
+    const below = normCdf(Math.log(t.breakEven / 47_437.2) / s + s / 2);
+    assert.ok(Math.abs(t.chance - (isCall ? 1 - below : below)) < 1e-9);
+    assert.ok(t.chance > 0.2 && t.chance < 0.45, String(t.chance));
+  }
+});
+
+test("sales stop when the hedge falls behind, even by a partial fill", () => {
+  const p = { target: 1, notional: 100_000, spot: 50_000, allowed: 2500 };
+  assert.equal(hedgeBehind({ ...p, position: 1 }), false);
+  assert.equal(hedgeBehind({ ...p, position: 0.6 }), false);
+  assert.equal(hedgeBehind({ ...p, position: 0.1 }), true);
+  assert.equal(hedgeBehind({ ...p, notional: 0, target: 0, position: 0.1 }), true, "holding what nobody needs");
+});
+
+test("visitors are limited one by one", () => {
+  let now = 0;
+  const allow = limiter(2, 5, () => now);
+  assert.deepEqual(Array.from({ length: 6 }, () => allow("a")), [true, true, true, true, true, false]);
+  assert.equal(allow("b"), true);
+  now = 1000;
+  assert.deepEqual([allow("a"), allow("a"), allow("a")], [true, true, false]);
+});
+
+test("a failing source is asked rarely and the last answer is kept", async () => {
+  let now = 0;
+  let asked = 0;
+  let down = false;
+  const get = cache<number>(15_000, 100_000, () => now);
+  const load = async () => { asked++; if (down) throw new Error("429"); return asked; };
+  assert.deepEqual(await Promise.all([get("a", 1000, load), get("a", 1000, load)]), [1, 1], "asked once for both");
+  now = 2000;
+  down = true;
+  for (let i = 0; i < 500; i++) assert.equal(await get("a", 1000, load), 1);
+  assert.equal(asked, 2);
+  await assert.rejects(get("b", 1000, load));
+  for (let i = 0; i < 500; i++) await assert.rejects(get("b", 1000, load));
+  assert.equal(asked, 3);
+  now = 20_000;
+  down = false;
+  assert.equal(await get("a", 1000, load), 4);
+  const run = queue(1, 2);
+  const jobs = await Promise.allSettled([1, 2, 3].map((n) => run(async () => n)));
+  assert.deepEqual(jobs.map((j) => j.status), ["fulfilled", "fulfilled", "rejected"]);
+  assert.equal(await run(async () => 9), 9);
 });
 
 test("an option is worth its price less the markup at first, and its payout at the end", () => {
@@ -100,11 +193,13 @@ test("volatility skips the unfinished hour and fills hours without trades", () =
   assert.equal(recentVol([...flat, candle(hour, 500)], now), 0);
   assert.equal(recentVol(flat.filter((_, i) => i % 3 !== 1), now), 0);
   assert.throws(() => recentVol(flat.slice(-100), now));
+  assert.equal(recentVol(flat, now, 100), 0);
+  assert.ok(recentVol(flat, now, 105) > 0.2, "a jump counts before the hour is over");
 });
 
 test("test feeds publish only when something depends on them", () => {
   const feed = (at: number, price = 100): Feed => ({ address: "0x01", hub: "0x02", round: 5n, price, at });
-  const bet = (over: Partial<Challenge>) => ({ status: "live", acceptedAt: NOW - 1000, endsAt: NOW + 1000, ...over }) as Challenge;
+  const bet = (over: Partial<Challenge>) => ({ status: "live", acceptedAt: NOW - 1000, startedAt: NOW - 900, endsAt: NOW + 1000, ...over }) as Challenge;
   const idle = (f: Feed, spot = 100) => feedDue(f, spot, NOW, false, [], []);
   assert.equal(idle({ ...feed(0), round: 0n }), true, "a new feed needs a first price");
   assert.equal(idle(feed(NOW - 90_000), 120), false, "no bets, nothing to pay for");
@@ -113,11 +208,12 @@ test("test feeds publish only when something depends on them", () => {
   assert.equal(feedDue(feed(NOW - 3600), 100, NOW, true, [], []), true);
   assert.equal(feedDue(feed(NOW - 60), 100, NOW, true, [NOW - 30], []), true, "an ended option waits for the next price");
   assert.equal(feedDue(feed(NOW - 20), 100, NOW, true, [NOW - 30], []), false);
-  assert.equal(feedDue(feed(NOW - 60), 100, NOW, false, [], [bet({ status: "starting", acceptedAt: NOW - 5 })]), true);
-  assert.equal(feedDue(feed(NOW - 2), 100, NOW, false, [], [bet({ status: "starting", acceptedAt: NOW - 5 })]), false);
+  assert.equal(feedDue(feed(NOW - 60), 100, NOW, false, [], [bet({ status: "starting", acceptedAt: NOW - 40 })]), true);
+  assert.equal(feedDue(feed(NOW - 60), 100, NOW, false, [], [bet({ status: "starting", acceptedAt: NOW - 20 })]), false, "too early to count");
+  assert.equal(feedDue(feed(NOW - 2), 100, NOW, false, [], [bet({ status: "starting", acceptedAt: NOW - 40 })]), false);
   assert.equal(feedDue(feed(NOW - 60), 100.05, NOW, false, [], [bet({})]), false);
   assert.equal(feedDue(feed(NOW - 60), 100.15, NOW, false, [], [bet({})]), true);
   assert.equal(feedDue(feed(NOW - 120), 100, NOW, false, [], [bet({})]), true);
-  assert.equal(feedDue(feed(NOW - 60), 100, NOW, false, [], [bet({ endsAt: NOW - 10 })]), true);
+  assert.equal(feedDue(feed(NOW - 60), 100, NOW, false, [], [bet({ endsAt: NOW - 10 })]), false, "the price in force at the end is already there");
   assert.equal(feedDue(feed(NOW - 60), 120, NOW, false, [], [bet({ status: "won" }), bet({ status: "open" })]), false);
 });

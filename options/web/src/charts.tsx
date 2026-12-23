@@ -161,8 +161,8 @@ export function Spark({ points, up }: { points: number[]; up: boolean }) {
 export interface Payoff { up: boolean; strike: number; size: number; cost: number; max: number; breakEven: number; capPrice: number }
 export const payoutAt = (o: Payoff, p: number) => Math.min(Math.max((o.up ? p - o.strike : o.strike - p) * o.size, 0), o.max);
 
-/** Profit or loss against the final price. Drag, or use the arrow keys, to try a price. */
-export function PayoffChart({ option: o, spot, symbol }: { option: Payoff; spot: number; symbol: string }) {
+/** Profit or loss against the final price, starting at a move of the `usual` size. Drag, or use the arrow keys, to try others. */
+export function PayoffChart({ option: o, spot, symbol, usual }: { option: Payoff; spot: number; symbol: string; usual: number }) {
   const W = 320;
   const H = 132;
   const width = Math.abs(o.capPrice - o.strike);
@@ -170,7 +170,7 @@ export function PayoffChart({ option: o, spot, symbol }: { option: Payoff; spot:
   // Kept as a share of the range so that it stays put while prices refresh.
   const [at, setAt] = useState<number | null>(null);
   useEffect(() => setAt(null), [o.up, symbol]);
-  const share = at ?? ((o.breakEven + o.capPrice) / 2 - lo) / (hi - lo);
+  const share = at ?? Math.min(1, Math.max(0, (spot * (1 + (o.up ? usual : -usual)) - lo) / (hi - lo)));
   const p = lo + share * (hi - lo);
   const x = (v: number) => ((v - lo) / (hi - lo)) * W;
   const top = 10;
