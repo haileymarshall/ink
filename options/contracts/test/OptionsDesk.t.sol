@@ -68,7 +68,8 @@ abstract contract Fixture is Test {
         usd = new TestDollar();
         feed = new TestFeed();
         feed.push(SPOT, block.timestamp);
-        desk = new OptionsDesk(IERC20(address(usd)), owner, vm.addr(QUOTER_KEY), IPriceFeed(address(0)), defaultLimits());
+        desk =
+            new OptionsDesk(IERC20(address(usd)), owner, vm.addr(QUOTER_KEY), IPriceFeed(address(0)), defaultLimits());
         vm.prank(owner);
         desk.addMarket(feed, 2 hours, 2 hours, false);
         usd.mint(address(desk), 10_000e6);
@@ -249,7 +250,9 @@ contract OptionsDeskTest is Fixture {
         q.marketId = 1;
         expectBuyRevert(q, OptionsDesk.MarketClosed.selector);
 
-        for (uint256 i; i < 16; i++) buy(quote(true));
+        for (uint256 i; i < 16; i++) {
+            buy(quote(true));
+        }
         expectBuyRevert(quote(true), OptionsDesk.OverLimit.selector);
     }
 
@@ -357,6 +360,10 @@ contract OptionsDeskTest is Fixture {
         vm.warp(q.expiry + 2);
         vm.expectRevert(PriceRounds.StalePrice.selector);
         desk.settle(id, one(1));
+        vm.warp(q.expiry + 1 days); // a contract that replaces the feed may still turn out to have the price
+        vm.expectRevert(OptionsDesk.RefundNotReady.selector);
+        desk.refund(id, one(1));
+        vm.warp(q.expiry + 1 days + 1);
         uint256 before = usd.balanceOf(buyer);
         desk.refund(id, one(1));
         assertEq(usd.balanceOf(buyer) - before, 100e6);
@@ -386,6 +393,32 @@ contract OptionsDeskTest is Fixture {
         vm.warp(q.expiry + 30 days + 1);
         desk.refund(id, new uint80[](0));
         assertEq(desk.locked(), 0);
+    }
+
+    /// Sending too little gas must not make a working feed look dead.
+    function test_aWorkingFeedCannotBeMadeToLookDead() public {
+        OptionsDesk.Quote memory q = quote(true);
+        uint256 id = buy(q);
+        feed.push(90_000e8, q.expiry - 1);
+        vm.warp(q.expiry + 31 days);
+        for (uint256 gasSent = 5_000; gasSent < 250_000; gasSent += 500) {
+            (bool ok,) = address(desk).call{gas: gasSent}(abi.encodeCall(desk.refund, (id, new uint80[](0))));
+            assertFalse(ok);
+        }
+        assertEq(desk.settle(id, one(2)), 500e6);
+    }
+
+    function test_limitsThatWouldOverflowAreRefused() public {
+        (uint32 a, uint32 b, uint16 c, uint16 d, uint256 e, uint256 f,,) = desk.limits();
+        vm.startPrank(owner);
+        vm.expectRevert(Payouts.BadConfig.selector);
+        desk.setLimits(OptionsDesk.Limits(a, b, c, d, e, f, type(uint256).max, 1));
+        vm.expectRevert(Payouts.BadConfig.selector);
+        desk.setLimits(OptionsDesk.Limits(a, b, c, d, e, f, 1, type(uint256).max));
+        desk.setLimits(OptionsDesk.Limits(a, b, c, d, e, f, type(uint128).max, type(uint128).max));
+        vm.stopPrank();
+        buy(quote(true));
+        desk.dailyUse();
     }
 
     function test_ownerCannotTouchLockedMoneyOrBlockPayouts() public {
@@ -468,7 +501,9 @@ contract Handler is Fixture {
         uint256 expiry = desk.getOption(id).expiry;
         if (expiry <= block.timestamp) {
             if (block.timestamp <= expiry + 30 days) return;
+            vm.mockCallRevert(address(feed), bytes(""), bytes("gone"));
             desk.refund(id, new uint80[](0));
+            vm.clearMockedCalls();
         } else {
             settleAt(id, int256(bound(price, 1e8, 200_000e8)));
         }
@@ -507,7 +542,9 @@ contract Handler is Fixture {
     }
 
     function sums() external view returns (uint256 owed, uint256 locked, uint256 balance) {
-        for (uint256 i; i < open.length; i++) owed += desk.getOption(open[i]).maxPayout;
+        for (uint256 i; i < open.length; i++) {
+            owed += desk.getOption(open[i]).maxPayout;
+        }
         return (owed, desk.locked(), usd.balanceOf(address(desk)));
     }
 }

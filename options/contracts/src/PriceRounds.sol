@@ -13,6 +13,8 @@ interface IPriceFeed {
 /// it began in. The price at a moment is the last one published at or before it in that phase. Only if
 /// that price is too old does the next phase count, by the same rule.
 /// Rounds are stamped with the block time, so once a moment has passed its price can never change.
+/// That is true of Chainlink's standard proxies only. Never list an SVR proxy: it shows each round up to
+/// a minute late, and in that minute an older price would still be accepted.
 library PriceRounds {
     error WrongRound();
     error StalePrice();
@@ -20,6 +22,9 @@ library PriceRounds {
 
     /// How long the network must have been back before prices are trusted for new money.
     uint256 internal constant SEQUENCER_GRACE = 1 hours;
+    /// How long to wait before "there is no price" is believed. A contract that replaces a stalled feed
+    /// can hold the price already, but it cannot be read until Chainlink has confirmed it.
+    uint256 internal constant REFUND_WAIT = 1 days;
 
     function phaseOf(uint80 roundId) internal pure returns (uint16) {
         return uint16(roundId >> 64);
@@ -68,6 +73,20 @@ library PriceRounds {
         returns (bool)
     {
         return priceAt(feed, phase, time, maxAge, rounds) == 0 && phase + rounds.length > currentPhase(feed);
+    }
+
+    /// @notice Whether the feed has stopped answering altogether, so that nothing can be proven about it.
+    /// @dev Cannot be forced by sending too little gas: what is left then does not pay for a refund.
+    function unreadable(IPriceFeed feed, uint16 phase) internal view returns (bool) {
+        try feed.latestRoundData() returns (uint80, int256, uint256, uint256, uint80) {}
+        catch {
+            return true;
+        }
+        try feed.getRoundData((uint80(phase) << 64) | 1) returns (uint80, int256, uint256, uint256, uint80) {
+            return false;
+        } catch {
+            return true;
+        }
     }
 
     /// @notice Refuses to go on while the network is down or has only just come back, when prices on it

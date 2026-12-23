@@ -127,6 +127,16 @@ contract ChallengeAttacks is Test {
         assertEq(bets.owed(ben), 500e6);
         vm.expectRevert("Blacklistable: account is blacklisted");
         bets.claim(ben);
+        // He can have it sent elsewhere, and nobody else can.
+        uint256 snap = vm.snapshotState();
+        address other = makeAddr("other");
+        bets.claimTo(other);
+        assertEq(usd.balanceOf(other), 0);
+        vm.prank(ben);
+        bets.claimTo(other);
+        assertEq(usd.balanceOf(other), 500e6);
+        assertEq(bets.owedTotal(), 0);
+        vm.revertToState(snap);
         usd.list(ben, false);
         bets.claim(ben);
         assertEq(usd.balanceOf(ben), 1_000e6);
@@ -182,12 +192,28 @@ contract ChallengeAttacks is Test {
         uint256 end = bets.endsAt(id);
         feed.setPhase(2);
         feed.push(2, 90e8, end + 5); // the new contract published nothing before the end
-        vm.warp(end + 6);
+        vm.warp(end + 1 days + 1);
         vm.expectRevert(PriceRounds.WrongRound.selector);
         bets.refund(id, _two(last, P2 + 1));
         bets.refund(id, _two(last, P2));
         assertEq(usd.balanceOf(ann), 1_000e6);
         assertEq(usd.balanceOf(ben), 1_000e6);
+    }
+
+    /// The feed stalls and its replacement has the price, but Chainlink confirms it only hours later.
+    function test_aRefundWaitsForTheReplacementFeed() public {
+        uint256 id = _bet(3 days);
+        uint80 last = feed.push(1, 100e8, T0 + 40);
+        bets.start(id, last);
+        uint256 end = bets.endsAt(id);
+        uint80 next = feed.push(2, 110e8, end - 60);
+        vm.warp(end + 6);
+        vm.prank(ben);
+        vm.expectRevert(Challenges.RefundNotReady.selector);
+        bets.refund(id, one(last));
+        feed.setPhase(2);
+        bets.finish(id, _two(last, next));
+        assertEq(bets.getChallenge(id).winner, ann);
     }
 
     function test_aPhaseChangeBeforeTheStartRefunds() public {
@@ -337,6 +363,17 @@ contract DeskAttacks is Fixture {
         assertEq(desk.settle(id, one(a)), 210e6);
     }
 
+    /// The option may settle at the old contract's last price, so nobody gets to choose the live one instead.
+    function test_noEarlyCloseAfterAPhaseChange() public {
+        (PhaseFeed f, uint256 id, uint256 expiry) = _phaseMarket();
+        uint80 last = f.push(1, 52_000e8, expiry - 1 hours);
+        f.setPhase(2);
+        f.push(2, 40_000e8, block.timestamp);
+        expectCashOutRevert(offer(id, 90e6), OptionsDesk.FeedChanged.selector);
+        vm.warp(expiry + 1);
+        desk.settle(id, one(last));
+    }
+
     /// The old contract stops just before expiry and the new one starts just after. The win used to be lost.
     function test_aWinSurvivesACleanPhaseChange() public {
         (PhaseFeed f, uint256 id, uint256 expiry) = _phaseMarket();
@@ -352,7 +389,8 @@ contract DeskAttacks is Fixture {
     function test_aBlacklistedBuyerDoesNotHoldTheReserve() public {
         BlacklistDollar dollar = new BlacklistDollar();
         usd = dollar;
-        desk = new OptionsDesk(IERC20(address(usd)), owner, vm.addr(QUOTER_KEY), IPriceFeed(address(0)), defaultLimits());
+        desk =
+            new OptionsDesk(IERC20(address(usd)), owner, vm.addr(QUOTER_KEY), IPriceFeed(address(0)), defaultLimits());
         vm.prank(owner);
         desk.addMarket(feed, 2 hours, 2 hours, false);
         usd.mint(address(desk), 400e6);

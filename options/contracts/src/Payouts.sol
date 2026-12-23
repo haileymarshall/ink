@@ -27,11 +27,20 @@ abstract contract Payouts is Ownable2Step, ReentrancyGuard {
 
     /// @notice Sends `who` a payout that could not be delivered before. Anyone can call this.
     function claim(address who) external nonReentrant {
+        _claim(who, who);
+    }
+
+    /// @notice Sends your own kept payout to another address, for when the token refuses yours for good.
+    function claimTo(address to) external nonReentrant {
+        _claim(msg.sender, to);
+    }
+
+    function _claim(address who, address to) private {
         uint256 amount = owed[who];
         owed[who] = 0;
         owedTotal -= amount;
         emit Claimed(who, amount);
-        usd.safeTransfer(who, amount);
+        usd.safeTransfer(to, amount);
     }
 
     function _pay(address who, uint256 amount) internal {

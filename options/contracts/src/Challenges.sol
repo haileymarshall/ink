@@ -60,7 +60,7 @@ contract Challenges is Payouts {
     uint256 public constant START_MARGIN = 30 seconds;
     /// If no price came this long after accepting, both sides can take their money back at once.
     uint256 public constant START_WINDOW = 75 minutes;
-    /// Last resort for a feed that has stopped answering: stakes go back without any proof.
+    /// If the feed itself can no longer be read this long after the end, stakes go back without any proof.
     uint256 public constant LAST_RESORT = 30 days;
     uint256 public constant MAX_FEE_BPS = 500;
     uint256 private constant BPS = 10_000;
@@ -98,14 +98,9 @@ contract Challenges is Payouts {
     error NotExpired();
     error RefundNotReady();
 
-    constructor(
-        IERC20 usd_,
-        address owner_,
-        IPriceFeed sequencer_,
-        uint96 minStake_,
-        uint96 maxStake_,
-        uint16 feeBps_
-    ) Payouts(usd_, owner_) {
+    constructor(IERC20 usd_, address owner_, IPriceFeed sequencer_, uint96 minStake_, uint96 maxStake_, uint16 feeBps_)
+        Payouts(usd_, owner_)
+    {
         sequencer = sequencer_;
         _setTerms(minStake_, maxStake_, feeBps_);
     }
@@ -205,21 +200,22 @@ contract Challenges is Payouts {
     /// @notice Returns both stakes when the feed never gave a usable price. A bet that has one can only
     /// be finished, however long nobody does so.
     /// @param rounds Proof. For a bet that never started, the last round before the one that would have
-    /// started it. Otherwise the round in force at the end, for every phase from the bet's own on.
+    /// started it. Otherwise the round in force at the end, for every phase from the bet's own on. Not
+    /// needed once the feed itself has been unreadable until the last resort.
     function refund(uint256 id, uint80[] calldata rounds) external nonReentrant {
         Challenge storage c = _challenges[id];
+        Market memory m = markets[c.marketId];
         if (c.status == Status.Accepted) {
             if (block.timestamp <= c.acceptedAt + START_WINDOW) revert RefundNotReady();
-            if (block.timestamp <= c.acceptedAt + LAST_RESORT) {
+            if (block.timestamp <= c.acceptedAt + LAST_RESORT || !m.feed.unreadable(c.phase)) {
                 if (rounds.length != 1) revert PriceRounds.WrongRound();
                 (uint256 price,) = _startPrice(c, rounds[0] + 1);
                 if (price != 0) revert RefundNotReady();
             }
         } else if (c.status == Status.Live) {
             uint256 end = endsAt(id);
-            if (block.timestamp <= end) revert RefundNotReady();
-            if (block.timestamp <= end + LAST_RESORT) {
-                Market memory m = markets[c.marketId];
+            if (block.timestamp <= end + PriceRounds.REFUND_WAIT) revert RefundNotReady();
+            if (block.timestamp <= end + LAST_RESORT || !m.feed.unreadable(c.phase)) {
                 if (!m.feed.noPriceAt(c.phase, end, m.maxPriceAge, rounds)) revert RefundNotReady();
             }
         } else {
@@ -271,6 +267,7 @@ contract Challenges is Payouts {
 
     // ----------------------------------------------------------------- owner
 
+    /// @param feed A standard Chainlink proxy, never an SVR one. See PriceRounds.
     /// @dev A market's feed can never be changed, so running bets cannot be repriced by the owner.
     function addMarket(IPriceFeed feed, uint32 maxPriceAge) external onlyOwner returns (uint256 marketId) {
         if (feed.decimals() != 8 || maxPriceAge == 0) revert BadConfig();

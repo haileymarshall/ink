@@ -12,7 +12,9 @@ import {IPriceFeed, PriceRounds} from "./PriceRounds.sol";
 /// @notice Prices are signed off-chain by `quoter`. The contract holds every quote to the limits
 /// below. Whoever holds a leaked quoter key can take at most `maxDailyRisk` at once, and as much again
 /// for each day until the key is replaced or sales are paused, plus `maxDailyBuyBackLoss` in the same way
-/// from options sold before. The owner should be a separate key from the quoter.
+/// from options sold before, plus what buyers working with the thief once paid for options still open:
+/// buying back at or below the premium is not counted. The owner must be a separate key from the quoter,
+/// because the owner can raise the limits and withdraw the free reserve. The contract does not check this.
 /// Prices use 8 decimals, option size 18 and dollars 6.
 contract OptionsDesk is EIP712, Payouts {
     using SafeERC20 for IERC20;
@@ -24,7 +26,8 @@ contract OptionsDesk is EIP712, Payouts {
         uint32 maxPriceAge;
         /// Oldest feed price at which options may be sold. Keep it just above how often the feed updates.
         uint32 maxSaleAge;
-        /// For stocks: options may only end while the New York market is open.
+        /// For stocks: options may only end on a weekday, in hours when New York trades. Holidays and early
+        /// closes are not known here, so the quoter has to leave them out.
         bool marketHours;
         bool open;
     }
@@ -72,9 +75,10 @@ contract OptionsDesk is EIP712, Payouts {
         uint16 maxPayoutMultiple;
         uint256 maxPayoutPerOption;
         uint256 maxLockedPerMarket;
-        /// Most that options sold in a day may pay out above what they cost.
+        /// Most that options may pay out above what they cost, sold at once. Room comes back evenly over a
+        /// day, so up to twice this can be sold within the first 24 hours.
         uint256 maxDailyRisk;
-        /// Most that early closes may pay out above what those options cost, per day.
+        /// Most that early closes may pay out above what those options cost, by the same rule.
         uint256 maxDailyBuyBackLoss;
     }
 
@@ -88,7 +92,7 @@ contract OptionsDesk is EIP712, Payouts {
         "Quote(address buyer,uint256 marketId,bool isCall,uint256 strike,uint256 size,uint256 expiry,uint256 premium,uint256 maxPayout,uint256 deadline,uint256 nonce)"
     );
     bytes32 public constant BUY_BACK_TYPEHASH = keccak256("BuyBack(uint256 id,uint256 amount,uint256 deadline)");
-    /// Last resort for a feed that has stopped answering: premiums go back without any proof.
+    /// If the feed itself can no longer be read this long after expiry, premiums go back without any proof.
     uint256 public constant LAST_RESORT = 30 days;
     uint256 private constant BPS = 10_000;
     /// strike decimals (8) + size decimals (18) - dollar decimals (6)
@@ -133,6 +137,7 @@ contract OptionsDesk is EIP712, Payouts {
     error BadTerms();
     error OverLimit();
     error ReserveTooLow();
+    error FeedChanged();
     error AlreadyExpired();
     error NotExpired();
     error AlreadyClosed();
@@ -189,7 +194,9 @@ contract OptionsDesk is EIP712, Payouts {
     function _checkTerms(Quote calldata q) private view {
         if (q.marketId >= markets.length || !markets[q.marketId].open) revert MarketClosed();
         Limits memory l = limits;
-        if (q.expiry < block.timestamp + l.minDuration || q.expiry > block.timestamp + l.maxDuration) revert BadTerms();
+        if (q.expiry < block.timestamp + l.minDuration || q.expiry > block.timestamp + l.maxDuration) {
+            revert BadTerms();
+        }
         if (q.premium == 0 || q.size == 0 || q.strike == 0 || q.maxPayout < q.premium) revert BadTerms();
         if (q.size > type(uint128).max || q.strike > type(uint96).max) revert BadTerms();
         if (q.maxPayout > l.maxPayoutPerOption || q.maxPayout > q.premium * l.maxPayoutMultiple) revert OverLimit();
@@ -225,6 +232,8 @@ contract OptionsDesk is EIP712, Payouts {
         if (b.amount == 0 || b.amount > o.maxPayout) revert BadTerms();
         if (!SignatureChecker.isValidSignatureNow(quoter, buyBackDigest(b), signature)) revert BadSignature();
         sequencer.requireSequencerUp();
+        // After a phase change the option may still settle at the old phase's price, not at the live one.
+        if (markets[o.marketId].feed.currentPhase() != o.phase) revert FeedChanged();
 
         if (b.amount > o.premium) _use(_buyBackLoss, b.amount - o.premium, limits.maxDailyBuyBackLoss);
         cashedOut[b.id] = b.amount;
@@ -266,13 +275,14 @@ contract OptionsDesk is EIP712, Payouts {
 
     /// @notice Returns the premium when the feed never gave a usable settlement price. An option that has
     /// one can only be settled, however long nobody does so.
-    /// @param rounds Proof: the round in force at expiry for every phase from the option's own on.
+    /// @param rounds Proof: the round in force at expiry for every phase from the option's own on. Not
+    /// needed once the feed itself has been unreadable until the last resort.
     function refund(uint256 id, uint80[] calldata rounds) external nonReentrant {
         Option storage o = _options[id];
         if (o.closed) revert AlreadyClosed();
-        if (block.timestamp <= o.expiry) revert RefundNotReady();
-        if (block.timestamp <= o.expiry + LAST_RESORT) {
-            Market memory m = markets[o.marketId];
+        if (block.timestamp <= o.expiry + PriceRounds.REFUND_WAIT) revert RefundNotReady();
+        Market memory m = markets[o.marketId];
+        if (block.timestamp <= o.expiry + LAST_RESORT || !m.feed.unreadable(o.phase)) {
             if (!m.feed.noPriceAt(o.phase, o.expiry, m.maxPriceAge, rounds)) revert RefundNotReady();
         }
         _close(o);
@@ -319,7 +329,8 @@ contract OptionsDesk is EIP712, Payouts {
         return (_used(_risk, limits.maxDailyRisk), _used(_buyBackLoss, limits.maxDailyBuyBackLoss));
     }
 
-    /// @notice Monday to Friday, 15:00 to 20:00 UTC: inside New York trading hours in summer and winter.
+    /// @notice Monday to Friday, 15:00 to 20:00 UTC: inside normal New York hours in summer and winter.
+    /// Says nothing about holidays and early closes.
     function inMarketHours(uint256 time) public pure returns (bool) {
         uint256 day = (time / 1 days + 3) % 7; // 0 is Monday
         uint256 second = time % 1 days;
@@ -342,6 +353,7 @@ contract OptionsDesk is EIP712, Payouts {
         usd.safeTransfer(to, amount);
     }
 
+    /// @param feed A standard Chainlink proxy, never an SVR one. See PriceRounds.
     /// @dev A market's feed can never be changed, so open options cannot be repriced by the owner.
     function addMarket(IPriceFeed feed, uint32 maxPriceAge, uint32 maxSaleAge, bool marketHours)
         external
@@ -365,7 +377,8 @@ contract OptionsDesk is EIP712, Payouts {
         _setQuoter(quoter_);
     }
 
-    /// @notice Stops new sales. Settlement and refunds keep working.
+    /// @notice Stops new sales and early closes, for when the quoter key is stolen. Settlement and refunds
+    /// keep working.
     function setPaused(bool paused_) external onlyOwner {
         paused = paused_;
         emit PausedSet(paused_);
@@ -382,7 +395,11 @@ contract OptionsDesk is EIP712, Payouts {
     }
 
     function _setLimits(Limits memory l) private {
-        if (l.minDuration == 0 || l.maxDuration < l.minDuration || l.strikeToleranceBps >= BPS || l.maxPayoutMultiple == 0) {
+        if (
+            l.minDuration == 0 || l.maxDuration < l.minDuration || l.strikeToleranceBps >= BPS
+                || l.maxPayoutMultiple == 0 || l.maxDailyRisk > type(uint128).max
+                || l.maxDailyBuyBackLoss > type(uint128).max
+        ) {
             revert BadConfig();
         }
         limits = l;

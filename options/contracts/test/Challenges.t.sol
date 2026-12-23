@@ -220,6 +220,10 @@ contract ChallengesTest is ChallengeFixture {
         vm.warp(end + 2);
         vm.expectRevert(PriceRounds.StalePrice.selector);
         bets.finish(id, one(round));
+        vm.warp(end + 1 days); // a contract that replaces the feed may still turn out to have the price
+        vm.expectRevert(Challenges.RefundNotReady.selector);
+        bets.refund(id, one(round));
+        vm.warp(end + 1 days + 1);
         bets.refund(id, one(round));
         assertEq(usd.balanceOf(ann), 1_000_000e6);
     }
@@ -377,7 +381,9 @@ contract ChallengeHandler is ChallengeFixture {
         if (c.status == Challenges.Status.Accepted || block.timestamp > end) {
             uint256 from = c.status == Challenges.Status.Accepted ? c.acceptedAt : end;
             if (block.timestamp <= from + 30 days) vm.warp(from + 30 days + 1);
+            vm.mockCallRevert(address(feed), bytes(""), bytes("gone"));
             bets.refund(id, new uint80[](0));
+            vm.clearMockedCalls();
         } else {
             (,,, uint256 lastAt,) = feed.latestRoundData();
             if (lastAt > end - 10) return;
