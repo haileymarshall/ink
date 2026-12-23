@@ -37,6 +37,12 @@ export async function indexPrices(archive: string, productIds: number[]): Promis
   return out;
 }
 
+/** What holding a long position costs per day, as a fraction of its size. */
+export async function fundingRates(archive: string, productIds: number[]): Promise<Map<number, number>> {
+  const r = await post(archive, { funding_rates: { product_ids: productIds } });
+  return new Map(productIds.filter((id) => r[id]).map((id) => [id, Number(r[id].funding_rate_x18) / 1e18]));
+}
+
 /** [open time, open, high, low, close], oldest first. */
 export type Candle = [number, number, number, number, number];
 

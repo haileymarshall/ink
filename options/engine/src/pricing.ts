@@ -76,3 +76,27 @@ export function capWidth(side: Side, spot: number, strike: number, years: number
   for (let i = 0; i < 50; i++) unit = cappedPrice(side, spot, strike, chargeMultiple * unit, years, vol);
   return chargeMultiple * unit;
 }
+
+export interface Greeks {
+  /** Dollars gained per dollar the market rises. */
+  delta: number;
+  /** Change in delta per dollar the market rises. */
+  gamma: number;
+  /** Dollars lost per day that passes. */
+  theta: number;
+  /** Dollars gained per point of volatility. */
+  vega: number;
+}
+
+/** How the value of one capped option reacts to the market. */
+export function cappedGreeks(side: Side, spot: number, strike: number, width: number, years: number, vol: number): Greeks {
+  const curve = (k: number) => {
+    if (!(k > 0) || k === Infinity || years <= 0 || vol <= 0) return 0;
+    const s = vol * Math.sqrt(years);
+    const d1 = Math.log(spot / k) / s + s / 2;
+    return Math.exp((-d1 * d1) / 2) / Math.sqrt(2 * Math.PI) / (spot * s);
+  };
+  const gamma = curve(strike) - curve(capStrike(side, strike, width));
+  const dollars = gamma * spot * spot * vol;
+  return { delta: cappedDelta(side, spot, strike, width, years, vol), gamma, theta: (-dollars * vol) / 2 / 365, vega: (dollars * years) / 100 };
+}

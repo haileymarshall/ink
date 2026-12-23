@@ -83,6 +83,49 @@ header nav a[aria-current] { background: var(--ink); color: var(--white); font-w
 @keyframes rise { from { opacity: 0; transform: translateY(26px); } }
 .big-number { display: block; font-size: clamp(48px, 5vw, 68px); font-variant-numeric: lining-nums tabular-nums; }
 
+.views { display: flex; border: 2px solid var(--ink); }
+.views button { min-height: 40px; padding: 0 14px; font-weight: 700; }
+.views button[aria-pressed="true"] { background: var(--ink); color: var(--white); }
+.nado { font-weight: 700; }
+.source { font-size: 14px; display: flex; align-items: center; gap: 7px; }
+.source i { width: 8px; height: 8px; border-radius: 50%; background: var(--ink); }
+.source .nado { margin-left: -3px; }
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; padding: 18px 20px; font-size: 15px; }
+
+/* Pro */
+.pro .chart-box, .pro .ink-chart { height: clamp(260px, 36vh, 380px); }
+.chain { border-bottom: 2px solid var(--ink); padding-bottom: 14px; }
+.chain-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; padding: 12px 12px 4px 24px; }
+.chain h2, .nado-strip h2 { font-size: 21px; }
+.chain small { font-weight: 400; margin-left: 3px; }
+.chain table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: lining-nums tabular-nums; }
+.chain thead th { font-size: 14px; font-weight: 400; color: var(--dim); padding: 4px 8px; }
+.chain thead tr:first-child th { font-weight: 700; color: var(--text); }
+.chain tbody tr { border-top: 1px solid var(--line); }
+.chain td { text-align: center; padding: 0 4px; height: 40px; }
+.chain tbody th { background: var(--wash); font-weight: 700; }
+.chain td button { width: 100%; max-width: 120px; min-height: 32px; border: 1px solid var(--ink); font-weight: 700; font-variant-numeric: inherit; }
+.chain td button:hover, .chain td button[aria-pressed="true"] { background: var(--field); }
+.chain td.on { background: var(--wash); }
+.chain .spot td { height: 24px; font-size: 14px; background: var(--ink); color: var(--white); font-weight: 700; }
+.chain .fine { padding: 12px 24px 0; }
+.chain .empty { padding: 16px 24px; }
+.nado-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 32px; padding: 14px 24px; }
+.nado-strip dl { display: flex; flex-wrap: wrap; gap: 8px 28px; }
+.nado-strip dt { font-size: 14px; color: var(--dim); }
+.nado-strip dd { font-weight: 700; font-variant-numeric: lining-nums tabular-nums; }
+.contract { font-size: 23px; }
+.greeks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; border-block: 1px solid var(--line); padding: 14px 0; }
+.greeks dt { font-size: 14px; color: var(--dim); }
+.greeks dd { font-weight: 700; font-variant-numeric: lining-nums tabular-nums; }
+.whole { white-space: nowrap; }
+.centre .pro-table .watch { padding: 0 10px; }
+@media (min-width: 861px) { .centre .pro-table :is(th, td) { padding-inline: 6px; } .centre .pro-table :is(th, td):first-child { padding-left: 24px; } }
+@media (min-width: 861px) and (max-width: 1500px) { .centre .pro-table :is(th, td):is(:nth-child(2), :nth-child(7)) { display: none; } }
+@media (min-width: 861px) and (max-width: 1390px) { .centre .pro-table :is(th, td):nth-child(6) { display: none; } }
+.totals { padding: 12px 24px 0; }
+.page .totals { padding-inline: 0; }
+
 .ticket { padding: 20px 20px 32px; display: grid; gap: 18px; align-content: start; }
 fieldset { border: 0; min-width: 0; }
 legend, .field { color: var(--dim); font-size: 15px; }
@@ -92,6 +135,7 @@ legend { margin-bottom: 6px; }
 .sides input, .choices input { position: absolute; opacity: 0; pointer-events: none; }
 .sides span, .choices span, .choices button { display: grid; place-content: center; text-align: center; border: 1px solid var(--text); min-height: 44px; padding: 0 4px; }
 .sides span { font: 800 26px/1 var(--serif); min-height: 60px; }
+.sides small { display: block; font: 400 14px/1.3 var(--font); letter-spacing: 0; }
 :is(.sides, .choices) input:checked + span, .choices button[aria-pressed="true"] { background: var(--text); color: var(--bg); font-weight: 700; }
 .sides input:checked + span { font-weight: 800; }
 input:focus-visible + span { outline: 3px solid var(--field); outline-offset: 2px; }
@@ -263,7 +307,9 @@ dialog::backdrop { background: rgb(20 13 11 / 0.7); }
   header { flex-wrap: wrap; padding: 10px 16px; gap: 8px 12px; }
   .brand { margin-right: auto; }
   header nav { order: 5; width: 100%; overflow-x: auto; scrollbar-width: none; }
-  .network { order: 6; width: 100%; font-size: 13px; }
+  .network { order: 6; flex: 1; font-size: 13px; }
+  .views { order: 7; }
+  .views button { min-height: 34px; }
 }
 @media (max-width: 860px) {
   .trade { display: flex; flex-direction: column; }
@@ -274,6 +320,7 @@ dialog::backdrop { background: rgb(20 13 11 / 0.7); }
   .big { font-size: 32px; margin-left: auto; }
   .ink-chart, .chart-box { height: 280px; }
   .ticket { padding: 20px 16px; }
+  .nado-strip { order: 2; }
   .activity { order: 3; }
   .banner { padding: 24px 16px; }
   .page { padding: 24px 16px 56px; }
@@ -292,6 +339,10 @@ dialog::backdrop { background: rgb(20 13 11 / 0.7); }
   .table td:not([data-label=""])::before { content: attr(data-label); display: block; color: var(--dim); font-size: 13px; font-weight: 400; }
 }
 @media (max-width: 480px) {
+  .chain .bid { display: none; }
+  .chain table { table-layout: auto; }
+  .chain td button { font-size: 15px; padding: 0 6px; }
+  .chain-bar, .chain .fine, .nado-strip { padding-inline: 16px; }
   header nav { gap: 0; justify-content: space-between; }
   header nav a { font-size: 14.5px; padding: 8px 5px; }
   .wallet b { display: none; }

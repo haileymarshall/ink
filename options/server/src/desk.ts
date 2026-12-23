@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { Address } from "viem";
+import { cappedGreeks, YEAR_SECONDS } from "../../engine/src/pricing.ts";
 import { deskAbi, feedAbi, hubAbi, oldDeskAbi } from "./abi.ts";
 import { account, config, hedger, quoter, desk, message, pub, send } from "./chain.ts";
 import { challenges, type Challenge } from "./challenges.ts";
@@ -26,6 +27,8 @@ export interface Market extends cfg.MarketConfig {
   vol: number;
   volAt: number;
   hourly: nado.Candle[];
+  /** What a long position on Nado pays per day, as a fraction. */
+  funding: number | null;
   target: number;
   sold: number;
   position: number;
@@ -118,7 +121,7 @@ export async function init() {
       ]);
       markets[id] = {
         ...m, id, open, betsOpen, feed: await track(feed), betFeed: await track(betFeed), maxPriceAge, betMaxAge,
-        spot: 0, spotAt: 0, vol: cfg.MIN_VOL, volAt: 0, hourly: [], target: 0, sold: 0, position: 0, hedgeError: "starting up",
+        spot: 0, spotAt: 0, vol: cfg.MIN_VOL, volAt: 0, hourly: [], funding: null, target: 0, sold: 0, position: 0, hedgeError: "starting up",
       };
     }),
   );
@@ -170,6 +173,11 @@ export async function refreshPrices() {
     const p = prices.get(m.productId);
     if (p && p.at >= m.spotAt) Object.assign(m, { spot: p.price, spotAt: p.at });
   }
+}
+
+export async function refreshFunding() {
+  const rates = await nado.fundingRates(config.archive, markets.map((m) => m.productId));
+  for (const m of markets) m.funding = rates.get(m.productId) ?? null;
 }
 
 /** Hourly prices and volatility, one market at a time so that Nado does not turn us away. */
@@ -281,19 +289,25 @@ export async function hedge() {
   }
   for (const m of markets) {
     const was = m.hedgeError;
+    measure(m);
     m.hedgeError = held ? await hedgeOne(m, held.get(m.productId) ?? 0n).catch(message) : failure;
     if (m.hedgeError !== was && was !== "starting up") console.error(`hedge ${m.symbol}: ${m.hedgeError ?? "working again"}`);
   }
 }
 
+/** What was sold and what should be held against it, known even while Nado is not answering. */
+function measure(m: Market) {
+  const open = allOptions().filter((o) => !o.closed && o.marketId === m.id);
+  const { units, notional } = targetPosition(open, m.spot, m.vol, status.now);
+  Object.assign(m, { target: units, sold: notional });
+  return { units, notional };
+}
+
 /** Brings one market's position in line. Returns what is wrong, or null. */
 async function hedgeOne(m: Market, position: bigint): Promise<string | null> {
   m.position = Number(position) / 1e18;
-  const open = allOptions().filter((o) => !o.closed && o.marketId === m.id);
-  const { units, notional } = targetPosition(open, m.spot, m.vol, status.now);
-  m.sold = notional;
+  const { units, notional } = measure(m);
   if (!fresh(m) || !m.volAt) return "waiting for a fresh price"; // never trade on an old one
-  m.target = units;
   const info = products!.get(m.productId);
   if (!info) return "Nado does not list this market";
   const order = (held: bigint) => hedgeOrder({ target: units, notional, position: held, spot: m.spot, ...info });
@@ -324,6 +338,7 @@ async function settleOne(o: Tracked) {
   const m = markets[o.marketId];
   const feed = reader(m.feed.address);
   const { rounds, price } = await priceProof(o.phase, o.expiry, m.maxPriceAge, await feed.latest(), feed.get);
+  if (price === null && status.now <= o.expiry + cfg.REFUND_WAIT) return;
   // The contract checks the proof too, and only refunds when there really is no price.
   await send({ ...desk, functionName: price === null ? "refund" : "settle", args: [o.id, rounds] });
   console.log(price === null ? `refunded option ${o.key}` : `settled option ${o.key} at ${Number(price) / 1e8}`);
@@ -353,6 +368,7 @@ async function settleOld(o: Tracked) {
 export function cashOutValue(o: Tracked): number | null {
   if (o.closed || o.desk !== config.desk || status.paused || o.expiry - status.now < cfg.CASH_OUT_STOP) return null;
   const m = markets[o.marketId];
+  if (phaseOf(m.feed.round) !== o.phase) return null; // the contract refuses after a change of feed
   const cents = Math.floor(optionValue(o, m.spot, m.vol, status.now) * (1 - cfg.CASH_OUT_FEE) * 100);
   return cents > 0 ? cents / 100 : null;
 }
@@ -365,11 +381,13 @@ export function describe(o: Tracked) {
   const cost = Number(o.premium) / 1e6;
   const max = Number(o.maxPayout) / 1e6;
   const sign = o.isCall ? 1 : -1;
+  const live = !o.closed && o.expiry > status.now && m.volAt > 0;
+  const greeks = live ? cappedGreeks(o.isCall ? "call" : "put", m.spot, strike, max / size, (o.expiry - status.now) / YEAR_SECONDS, m.vol) : null;
   return {
     id: o.key, buyer: o.buyer, market: m.symbol, up: o.isCall, strike, size, cost, max,
     breakEven: strike + (sign * cost) / size, capPrice: strike + (sign * max) / size,
     expiry: o.expiry, openedAt: o.openedAt, closed: o.closed, settlementPrice: o.settlementPrice, payout: o.payout,
     cashedOut: o.cashedOut, cashOut: cashOutValue(o),
-    value: o.closed ? null : optionValue(o, m.spot, m.vol, status.now),
+    value: o.closed ? null : optionValue(o, m.spot, m.vol, status.now), greeks,
   };
 }

@@ -9,6 +9,7 @@ import { BetPage } from "./bet.tsx";
 import { ChallengePage, Challenges } from "./challenges.tsx";
 import { PayoffChart, PriceChart, Spark, type Payoff } from "./charts.tsx";
 import { amount, date, percent, price, short, signed, span, usd } from "./format.ts";
+import { Chain, contractName, Nado, NadoStrip, Positions, Terms, type Pick } from "./pro.tsx";
 import { Page, Seal } from "./ui.tsx";
 import { explain, useAccount, type Account, type Wallet } from "./wallet.ts";
 
@@ -52,7 +53,14 @@ class Safe extends Component<{ children: ComponentChildren }, { broken: boolean 
   }
 }
 
+/** Basic asks up or down. Pro shows strikes, the chain and the Greeks. Remembered on this device. */
+function usePro(): [boolean, (v: boolean) => void] {
+  const [pro, setPro] = useState(() => localStorage.getItem("ink-view") === "pro");
+  return [pro, (v) => { localStorage.setItem("ink-view", v ? "pro" : "basic"); setPro(v); }];
+}
+
 function App() {
+  const [pro, setPro] = usePro();
   const [page, param] = useRoute();
   const { data: state, error } = usePoll<State>("state", 3);
   const account = useAccount(state);
@@ -72,6 +80,9 @@ function App() {
           {PAGES.map(([id, label]) => <a key={id} href={`#/${id}`} aria-current={page === id ? "page" : undefined}>{label}</a>)}
         </nav>
         <span class="network">Test network, fake money</span>
+        <div class="views" role="group" aria-label="View">
+          {[false, true].map((v) => <button key={String(v)} type="button" aria-pressed={pro === v} onClick={() => setPro(v)}>{v ? "Pro" : "Basic"}</button>)}
+        </div>
         {account.address ? (
           <button class="quiet wallet" type="button" onClick={() => setChoosing(true)}>
             {account.balance !== null && <b>{usd(account.balance)}</b>}{short(account.address)}
@@ -93,15 +104,21 @@ function App() {
       ) : page === "challenges" ? (
         <Challenges state={state} account={account} connect={() => setChoosing(true)} />
       ) : page === "portfolio" ? (
-        <Portfolio account={account} options={mine.data} state={state} connect={() => setChoosing(true)} />
+        <Portfolio pro={pro} account={account} options={mine.data} state={state} connect={() => setChoosing(true)} />
       ) : page === "reserve" ? (
         <Reserve state={state} />
       ) : page === "how" ? (
         <HowItWorks state={state} />
       ) : (
-        <Trade state={state} market={market} account={account} mine={mine.data} bought={mine.refresh} connect={() => setChoosing(true)} />
+        <Trade pro={pro} state={state} market={market} account={account} mine={mine.data} bought={mine.refresh} connect={() => setChoosing(true)} />
       )}
       </Safe>
+      {state && (
+        <footer class="black">
+          <p><b>Priced and hedged on <Nado>Nado</Nado>.</b> Settled and paid by a contract on Ink.</p>
+          <p><a href={EXPLORER + state.desk} target="_blank" rel="noopener">Contract {short(state.desk)}</a></p>
+        </footer>
+      )}
       {choosing && <WalletDialog account={account} close={() => setChoosing(false)} />}
     </>
   );
@@ -179,18 +196,20 @@ function MarketList({ markets, current }: { markets: Market[]; current: string }
   );
 }
 
-interface TradeProps { state: State; market: Market; account: Account; mine: Option[] | null; bought: () => void; connect: () => void }
+interface TradeProps { pro: boolean; state: State; market: Market; account: Account; mine: Option[] | null; bought: () => void; connect: () => void }
 
-function Trade({ state, market, account, mine, bought, connect }: TradeProps) {
+function Trade({ pro, state, market, account, mine, bought, connect }: TradeProps) {
   const [up, setUp] = useState(true);
   const [days, setDays] = useState(state.days[1] ?? state.days[0]);
   const [budget, setBudget] = useState("25");
   const [tab, setTab] = useState<"mine" | "all">("mine");
+  const [strike, setStrike] = useState<number | null>(null);
+  useEffect(() => setStrike(null), [market.symbol, days, pro]);
   const trades = usePoll<Option[]>("trades", 5);
   const spend = Number(budget);
   const valid = spend >= state.minBudget && spend <= state.maxBudget;
-  const query = `market=${market.symbol}&side=${up ? "up" : "down"}&days=${days}&budget=${spend}`;
-  const quote = usePoll<Quote>(valid ? `quote?${query}&buyer=${account.address ?? "0x0000000000000000000000000000000000000001"}` : null, 6);
+  const query = `market=${market.symbol}&side=${up ? "up" : "down"}&days=${days}&budget=${spend}${strike === null ? "" : `&strike=${strike}`}`;
+  const quote = usePoll<Quote>(valid && (!pro || strike !== null) ? `quote?${query}&buyer=${account.address ?? "0x0000000000000000000000000000000000000001"}` : null, 6);
   // Never show the terms of one bet next to the choices of another.
   const q = valid && !quote.stale && !quote.error ? quote.data : null;
   const option: Payoff | null = q && {
@@ -198,41 +217,44 @@ function Trade({ state, market, account, mine, bought, connect }: TradeProps) {
     max: Number(q.quote.maxPayout) / 1e6, breakEven: q.breakEven, capPrice: q.capPrice,
   };
   const levels = useMemo(
-    () => (option ? [{ price: option.breakEven, label: "Profit from" }, { price: option.capPrice, label: "Top payout" }] : []),
-    [option?.breakEven, option?.capPrice],
+    () => (option ? [{ price: option.breakEven, label: pro ? "Breakeven" : "Profit from" }, ...(pro ? [{ price: option.strike, label: "Strike" }] : []), { price: option.capPrice, label: "Top payout" }] : []),
+    [option?.breakEven, option?.capPrice, option?.strike, pro],
   );
   const open = mine?.filter((o) => !o.closed) ?? null;
 
   return (
-    <main class="trade">
+    <main class={`trade${pro ? " pro" : ""}`}>
       <MarketList markets={state.markets} current={market.symbol} />
       <div class="centre">
         <section class="market-head">
           <h1>{market.name} <small>{market.symbol}</small></h1>
           <p class="big">{price(market.spot)}</p>
+          <p class="source"><i />Live from <Nado>Nado</Nado></p>
           <dl>
             <div><dt>24 hours</dt><dd>{percent(market.change)}</dd></div>
             <div><dt>High</dt><dd>{price(market.high, market.spot)}</dd></div>
             <div><dt>Low</dt><dd>{price(market.low, market.spot)}</dd></div>
-            <div><dt>Usual daily move</dt><dd>±{(market.vol / Math.sqrt(365) * 100).toFixed(1)}%</dd></div>
+            {pro ? <div><dt>Volatility</dt><dd>{(market.vol * 100).toFixed(1)}%</dd></div> : <div><dt>Usual daily move</dt><dd>±{(market.vol / Math.sqrt(365) * 100).toFixed(1)}%</dd></div>}
           </dl>
         </section>
-        <PriceChart market={market} levels={levels} />
+        <PriceChart key={String(pro)} market={market} levels={levels} first={pro ? "candles" : "ink"} />
+        {pro && <Chain {...{ market, days, setDays, up }} now={state.now} picked={strike === null ? null : { up, strike }} pick={(p: Pick) => { setUp(p.up); setStrike(p.strike); }} />}
+        {pro && <NadoStrip market={market} status={<Protection market={market} />} />}
         <section class="activity paper">
           <div class="tabs" role="group" aria-label="Show">
-            <button type="button" aria-pressed={tab === "mine"} onClick={() => setTab("mine")}>Your open bets{open?.length ? ` (${open.length})` : ""}</button>
-            <button type="button" aria-pressed={tab === "all"} onClick={() => setTab("all")}>Everyone's bets</button>
+            <button type="button" aria-pressed={tab === "mine"} onClick={() => setTab("mine")}>Your open options{open?.length ? ` (${open.length})` : ""}</button>
+            <button type="button" aria-pressed={tab === "all"} onClick={() => setTab("all")}>Everyone's options</button>
           </div>
           {tab === "all" ? (
-            <OptionTable options={trades.data} now={state.now} everyone empty="No bets yet. Make the first one." />
+            <OptionTable options={trades.data} now={state.now} everyone empty="Nothing sold yet. Buy the first one." />
           ) : account.address ? (
-            <OptionTable options={open} now={state.now} empty="You have no open bets. Make one and it will show up here." />
+            pro && open?.length ? <Positions options={open} now={state.now} /> : <OptionTable options={open} now={state.now} empty="You have no open options. Buy one and it will show up here." />
           ) : (
-            <p class="empty">Connect a wallet to see your bets.</p>
+            <p class="empty">Connect a wallet to see your options.</p>
           )}
         </section>
       </div>
-      <Ticket {...{ state, market, account, connect, up, setUp, days, setDays, budget, setBudget, valid, query, q, option, bought }} error={quote.error} />
+      <Ticket {...{ pro, state, market, account, connect, up, setUp: (v: boolean) => { setUp(v); setStrike(null); }, days, setDays, budget, setBudget, valid, query, q, option, bought }} error={quote.error} />
     </main>
   );
 }
@@ -246,6 +268,7 @@ function Protection({ market: m }: { market: Market }) {
 }
 
 interface TicketProps {
+  pro: boolean;
   state: State; market: Market; account: Account; connect: () => void; bought: () => void;
   up: boolean; setUp: (v: boolean) => void; days: number; setDays: (v: number) => void; budget: string; setBudget: (v: string) => void;
   valid: boolean; query: string; q: Quote | null; option: Payoff | null; error: string | null;
@@ -283,7 +306,7 @@ function Ticket(t: TicketProps) {
       location.hash = `#/bet/${id}`;
     }, "Bought. It pays out by itself when it ends.");
   };
-  const label = !account.address ? "Connect wallet" : needsMoney ? "Get $1,000 of test money" : `Make your mark for ${usd(t.valid ? spend : 0, spend % 1 ? 2 : 0)}`;
+  const label = !account.address ? "Connect wallet" : needsMoney ? "Get $1,000 of test money" : `Buy ${t.up ? "call" : "put"} for ${usd(t.valid ? spend : 0, spend % 1 ? 2 : 0)}`;
 
   return (
     <form class="ticket black" onSubmit={submit}>
@@ -291,20 +314,20 @@ function Ticket(t: TicketProps) {
         {[true, false].map((v) => (
           <label key={String(v)} class={v ? "up" : "down"}>
             <input type="radio" name="side" value={v ? "up" : "down"} checked={t.up === v} onChange={() => t.setUp(v)} />
-            <span>{v ? "Up" : "Down"}</span>
+            <span>{t.pro ? (v ? "Call" : "Put") : v ? "Up" : "Down"}{!t.pro && <small>{v ? "Call option" : "Put option"}</small>}</span>
           </label>
         ))}
       </div>
-      <fieldset>
+      {!t.pro && <fieldset>
         <legend>Ends in</legend>
         <div class="choices">
           {state.days.map((d) => (
             <label key={d}><input type="radio" name="days" value={d} checked={t.days === d} onChange={() => t.setDays(d)} /><span>{d === 1 ? "1 day" : `${d} days`}</span></label>
           ))}
         </div>
-      </fieldset>
+      </fieldset>}
       <fieldset>
-        <legend><label for="budget">You spend</label></legend>
+        <legend><label for="budget">{t.pro ? "Premium to pay" : "You spend"}</label></legend>
         <div class="money"><span>$</span><input id="budget" type="number" inputMode="decimal" min={state.minBudget} max={state.maxBudget} step="any" required value={t.budget} onInput={(e) => t.setBudget(e.currentTarget.value)} /></div>
         <div class="choices small">
           {[10, 25, 50, 100, 200].filter((v) => v >= state.minBudget && v <= state.maxBudget).map((v) => (
@@ -314,22 +337,24 @@ function Ticket(t: TicketProps) {
       </fieldset>
       {option && q ? (
         <>
+          {t.pro && <h2 class="contract">{contractName(market.symbol, Number(q.quote.expiry), option.strike, option.up)}</h2>}
           <PayoffChart option={option} spot={q.spot} symbol={market.symbol} usual={usual} />
-          <dl class="summary">
+          {t.pro ? <Terms q={q} option={option} market={market} /> : <dl class="summary">
             <div><dt>Chance of a profit</dt><dd>about {Math.round(q.chance * 100)}%</dd></div>
             <div><dt>You profit {t.up ? "above" : "below"}</dt><dd>{price(option.breakEven, option.strike)}</dd></div>
             <div><dt>Most you can get back</dt><dd>{usd(option.max)}</dd></div>
             <div><dt>Most you can lose</dt><dd>{usd(option.cost)}</dd></div>
             <div><dt>Our fee, included</dt><dd>{usd(option.cost * (1 - 1 / (1 + q.markup)))}</dd></div>
             <div><dt>Ends</dt><dd>{date(Number(q.quote.expiry))}</dd></div>
-          </dl>
+          </dl>}
         </>
       ) : (
-        <p class="placeholder">{!t.valid ? `Enter an amount between $${state.minBudget} and $${state.maxBudget}.` : refused ?? "Getting a price."}</p>
+        <p class="placeholder">{!t.valid ? `Enter an amount between $${state.minBudget} and $${state.maxBudget}.` : refused ?? (t.pro ? "Pick a strike from the chain." : "Getting a price.")}</p>
       )}
       {account.address && noGas && <p class="hint">You need a little test ETH for network fees. <a href={FAUCET} target="_blank" rel="noopener">Get some free</a>.</p>}
       <button class="buy" type="submit" disabled={busy || state.paused || (!!account.address && !needsMoney && (!option || !!refused))}>{label}</button>
       <p class={`note${note?.bad ? " bad" : ""}`} role="status">{note?.text}</p>
+      <p class="hint">We hedge what we sell on <Nado>Nado</Nado>. Your payout is held by the contract on Ink.</p>
     </form>
   );
 }
@@ -361,7 +386,7 @@ function OptionTable({ options, now, everyone, finished, empty }: { options: Opt
   );
 }
 
-function Portfolio({ account, options, state, connect }: { account: Account; options: Option[] | null; state: State; connect: () => void }) {
+function Portfolio({ pro, account, options, state, connect }: { pro: boolean; account: Account; options: Option[] | null; state: State; connect: () => void }) {
   if (!account.address) {
     return (
       <Page title="Portfolio">
@@ -382,7 +407,7 @@ function Portfolio({ account, options, state, connect }: { account: Account; opt
         <Tile label="Finished options" value={done.length ? <span class={result >= 0 ? "up" : "down"}>{signed(result)}</span> : "–"} note={done.length ? `${done.filter((o) => o.payout! > o.cost).length} of ${done.length} made a profit` : "None finished yet"} />
       </div>
       <h2>Open</h2>
-      <OptionTable options={options && open} now={state.now} empty="Nothing open right now." />
+      {pro && open.length ? <Positions options={open} now={state.now} /> : <OptionTable options={options && open} now={state.now} empty="Nothing open right now." />}
       <p class="fine">"Worth now" is an estimate. Cashing out early pays 3% less than that, to cover the cost of closing it.</p>
       <h2>Finished</h2>
       <OptionTable options={options && done} now={state.now} finished empty="Options appear here once they end." />
@@ -437,6 +462,8 @@ function HowItWorks({ state }: { state: State }) {
       </ol>
       <h2>Good to know</h2>
       <dl>
+        <dt>Is this a real options app?</dt><dd>Yes. "Up" is a call option and "Down" is a put option. The payout is capped, which traders call a spread, and each one settles once, in dollars, when it ends. Pro shows the strikes, the prices to buy and sell back, and the Greeks.</dd>
+        <dt>What does Nado do?</dt><dd>Nado is an exchange on Ink. Our live prices, charts and volatility come from its data, and we trade there to cover what we sell. While this app is on a test network, those trades go to Nado's test exchange.</dd>
         <dt>Can I lose more than I spend?</dt><dd>No.</dd>
         <dt>If I pick the right direction, do I always make money?</dt><dd>No. The price has to end past your "profit from" price. A smaller move your way gives back only part of what you spent.</dd>
         <dt>Can I cash out early?</dt><dd>Yes, until {state.cashOutStop / 60} minutes before the end. You get what it is worth at that moment, less 3%.</dd>

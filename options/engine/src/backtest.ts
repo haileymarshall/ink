@@ -29,7 +29,8 @@ interface Run {
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const quantile = (xs: number[], q: number) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(q * xs.length))];
 
-export function backtest(market: Market) {
+/** `away` moves the strike past the market, as a share of the usual move until the end. */
+export function backtest(market: Market, away = 0) {
   const h = loadHistory(market);
   const { times, prices, funding } = toSeries(h);
   const venue = {
@@ -53,17 +54,18 @@ export function backtest(market: Market) {
           const rates = funding.subarray(i, i + steps + 1);
           const iv = latest(h.dvol, times[i]);
           for (const side of ["call", "put"] as const) {
-            const width = capWidth(side, spot, spot, years, vol, PAYOUT_MULTIPLE * (1 + MARKUP));
-            const unit = cappedPrice(side, spot, spot, width, years, vol);
+            const strike = spot * Math.exp((side === "call" ? 1 : -1) * away * vol * Math.sqrt(years));
+            const width = capWidth(side, spot, strike, years, vol, PAYOUT_MULTIPLE * (1 + MARKUP));
+            const unit = cappedPrice(side, spot, strike, width, years, vol);
             const units = premium / unit;
-            const r = simulateHedge({ capWidth: width, side, strike: spot, units, vol, stepSeconds: STEP_SECONDS, prices: path, funding: rates, band, venue });
+            const r = simulateHedge({ capWidth: width, side, strike, units, vol, stepSeconds: STEP_SECONDS, prices: path, funding: rates, band, venue });
             runs.push({
               start: i,
               cost: r.cost / premium,
               frictions: (r.fees + r.slippage) / premium,
               funding: r.funding / premium,
               trades: r.trades,
-              market: iv === null ? null : cappedPrice(side, spot, spot, width, years, iv) / unit,
+              market: iv === null ? null : cappedPrice(side, spot, strike, width, years, iv) / unit,
             });
           }
         }
@@ -103,7 +105,8 @@ export function backtest(market: Market) {
 if (import.meta.main) {
   const market = process.argv[2] as Market;
   if (!(market in MARKETS)) throw new Error(`usage: backtest.ts <${Object.keys(MARKETS).join("|")}>`);
-  const r = backtest(market);
+  const away = Number(process.argv.find((a) => a.startsWith("--away="))?.slice(7) ?? 0);
+  const r = backtest(market, away);
   if (process.argv.includes("--json")) console.log(JSON.stringify(r));
   else {
     const day = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);

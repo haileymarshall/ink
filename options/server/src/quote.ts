@@ -24,6 +24,8 @@ export interface TermsInput {
   expiry: number;
   now: number;
   strikeStep: number;
+  /** The market price now, unless another is asked for. */
+  strike?: number;
   /** Added on top of the model price, as a fraction. */
   markup: number;
 }
@@ -32,7 +34,7 @@ export interface TermsInput {
 export function makeTerms(i: TermsInput): Terms {
   const side = i.isCall ? "call" : "put";
   const years = (i.expiry - i.now) / YEAR_SECONDS;
-  const strike = Math.round(i.spot / i.strikeStep) * i.strikeStep;
+  const strike = Math.round((i.strike ?? i.spot) / i.strikeStep) * i.strikeStep;
   const width = capWidth(side, i.spot, strike, years, i.vol, PAYOUT_MULTIPLE * (1 + i.markup));
   const unit = cappedPrice(side, i.spot, strike, width, years, i.vol) * (1 + i.markup);
   if (!(unit > 0) || !Number.isFinite(unit)) throw new Error("cannot price this option");

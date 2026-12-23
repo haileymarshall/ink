@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cappedPrice, normCdf } from "../../engine/src/pricing.ts";
+import { cappedGreeks, cappedPrice, normCdf } from "../../engine/src/pricing.ts";
 import { expiryFor, reportsBetween } from "../src/calendar.ts";
 import type { Challenge } from "../src/challenges.ts";
 import { feedDue, type Feed } from "../src/feeds.ts";
@@ -8,6 +8,7 @@ import { hedgeBehind, hedgeOrder, optionValue, targetPosition, type OpenOption }
 import { cache, limiter, queue } from "../src/limits.ts";
 import { buildOrder, recentVol, subaccount, type Candle } from "../src/nado.ts";
 import { makeTerms } from "../src/quote.ts";
+import { chainRows, sellable } from "../src/strikes.ts";
 import { inForce, priceProof, type Round } from "../src/rounds.ts";
 
 const NOW = 1_800_000_123;
@@ -216,4 +217,47 @@ test("test feeds publish only when something depends on them", () => {
   assert.equal(feedDue(feed(NOW - 120), 100, NOW, false, [], [bet({})]), true);
   assert.equal(feedDue(feed(NOW - 60), 100, NOW, false, [], [bet({ endsAt: NOW - 10 })]), false, "the price in force at the end is already there");
   assert.equal(feedDue(feed(NOW - 60), 120, NOW, false, [], [bet({ status: "won" }), bet({ status: "open" })]), false);
+});
+
+test("the chain sells round strikes the contract accepts, dearer than we take them back", () => {
+  for (const [spot, strikeStep] of [[47_034, 1], [0.0495, 0.00001], [736.5, 0.01], [7.68, 0.001]]) {
+    for (const vol of [0.2, 0.6, 1.4]) for (const days of [1, 3, 7]) {
+      const v = { spot, vol, now: NOW, expiry: NOW + days * 86400 };
+      const rows = chainRows(v, { strikeStep, markup: 0.15 });
+      const [calls, puts] = [rows.filter((r) => r.call), rows.filter((r) => r.put)];
+      assert.ok(calls.length >= 2 && puts.length >= 2, `${spot} at ${vol} for ${days} days`);
+      assert.ok(rows.every((r) => r.call || r.put));
+      for (const r of rows) {
+        // The contract refuses anything 2% past its own price, and that may be 1% from ours.
+        if (r.call) assert.ok(r.strike >= spot * 0.99);
+        if (r.put) assert.ok(r.strike <= spot * 1.01);
+        for (const [s, up] of [[r.call, true], [r.put, false]] as const) {
+          if (!s) continue;
+          assert.ok(s.ask > s.bid && s.bid > 0);
+          assert.ok(Math.abs(Math.abs(s.capPrice - r.strike) / s.ask - 5) < 1e-3, "five times the price at most");
+          assert.ok(up ? s.delta > 0 && s.delta < 1 : s.delta < 0 && s.delta > -1);
+          const t = makeTerms({ isCall: up, strike: r.strike, budget: 25, strikeStep, markup: 0.15, ...v });
+          assert.equal(Number(t.strike), Math.round(r.strike * 1e8), "the strike shown is the strike sold");
+        }
+      }
+      // Further strikes are cheaper.
+      for (let i = 1; i < calls.length; i++) assert.ok(calls[i].call!.ask < calls[i - 1].call!.ask);
+      for (let i = 1; i < puts.length; i++) assert.ok(puts[i].put!.ask > puts[i - 1].put!.ask);
+    }
+  }
+  const v = { spot: 100, vol: 0.6, now: NOW, expiry: NOW + 86400 };
+  for (const bad of [NaN, 0, -5, Infinity, 50, 98, 120]) assert.equal(sellable(true, bad, v), false, String(bad));
+});
+
+test("the Greeks match small moves of the price itself", () => {
+  const [spot, years, vol] = [47_000, 3 / 365, 0.6];
+  for (const [side, strike] of [["call", 48_000], ["put", 46_000]] as const) {
+    const at = (s: number, y = years, v = vol) => cappedPrice(side, s, strike, 3500, y, v);
+    const g = cappedGreeks(side, spot, strike, 3500, years, vol);
+    const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a / b - 1) < 0.01, `${side} ${what}: ${a} vs ${b}`);
+    near(g.delta, (at(spot + 1) - at(spot - 1)) / 2, "delta");
+    near(g.gamma, (at(spot + 20) - 2 * at(spot) + at(spot - 20)) / 400, "gamma");
+    near(g.vega, (at(spot, years, vol + 0.001) - at(spot, years, vol - 0.001)) / 0.2, "vega");
+    near(g.theta, (at(spot, years - 1e-6) - at(spot, years + 1e-6)) / 2e-6 / 365, "theta");
+  }
 });

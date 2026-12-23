@@ -15,9 +15,9 @@ const INTERVALS = [["5m", "5 min"], ["15m", "15 min"], ["1h", "1 hour"], ["4h", 
 
 const STYLES = [["ink", "Ink"], ["candles", "Candles"], ["line", "Line"]] as const;
 
-export function PriceChart({ market, levels }: { market: Market; levels: Level[] }) {
+export function PriceChart({ market, levels, first = "ink" }: { market: Market; levels: Level[]; first?: (typeof STYLES)[number][0] }) {
   const [interval, setLength] = useState("1h");
-  const [style, setStyle] = useState<(typeof STYLES)[number][0]>("ink");
+  const [style, setStyle] = useState(first);
   const { data, stale, error } = usePoll<Candle[]>(`candles?market=${market.symbol}&interval=${interval}`, 15);
   return (
     <section class={`chart${style === "ink" ? "" : " paper"}`}>

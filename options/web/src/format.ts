@@ -26,3 +26,7 @@ export function span(seconds: number): string {
   const m = Math.floor((seconds % 3600) / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
 }
+
+/** What one unit of an option costs: always enough digits to tell two strikes apart. */
+export const unitPrice = (n: number) => usd(n, n >= 1000 ? 0 : n >= 1 ? 2 : Math.min(8, 2 - Math.floor(Math.log10(n || 1))));
+export const strikePrice = (n: number) => n.toLocaleString("en-US", { maximumSignificantDigits: 7 });

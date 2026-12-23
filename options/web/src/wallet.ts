@@ -219,6 +219,7 @@ export function explain(e: any): string {
   if (name === "BuyingPaused" || name === "NewBetsPaused") return "New bets are paused right now. Running ones still pay out.";
   if (name === "SequencerDown") return "The network has only just come back. New bets open again within an hour.";
   if (name === "BadTerms" || name === "MarketClosed") return "This bet is not on offer any more. Pick again.";
+  if (name === "FeedChanged") return "The price source for this market has just been replaced, so this one can only run to its end.";
   if (name === "StalePrice") return "The price feed is behind. Try again in a minute.";
   if (/insufficient funds|exceeds the balance/i.test(e?.message ?? "")) return "You need a little test ETH for network fees.";
   console.error(e);

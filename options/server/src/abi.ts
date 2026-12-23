@@ -26,7 +26,7 @@ export const deskAbi = parseAbi([
   "function markets(uint256) view returns (address feed, uint32 maxPriceAge, uint32 maxSaleAge, bool marketHours, bool open)",
   "event Bought(uint256 indexed id, address indexed buyer, uint256 indexed marketId, uint256 premium)",
   "error BuyingPaused()", "error MarketClosed()", "error NotBuyer()", "error QuoteExpired()", "error QuoteAlreadyUsed()",
-  "error BadSignature()", "error BadTerms()", "error OverLimit()", "error ReserveTooLow()", "error StalePrice()",
+  "error BadSignature()", "error BadTerms()", "error OverLimit()", "error ReserveTooLow()", "error StalePrice()", "error FeedChanged()",
   "error NotExpired()", "error WrongRound()", "error SequencerDown()",
   "error AlreadyClosed()", "error RefundNotReady()", "error AlreadyExpired()",
 ]);

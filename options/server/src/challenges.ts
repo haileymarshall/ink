@@ -2,6 +2,7 @@ import type { Address } from "viem";
 import { challengesAbi } from "./abi.ts";
 import { config, message, pub, send } from "./chain.ts";
 import { markets, reader, status as chain } from "./desk.ts";
+import { REFUND_WAIT } from "./config.ts";
 import { START_MARGIN } from "./feeds.ts";
 import { inForce, priceProof } from "./rounds.ts";
 
@@ -88,6 +89,7 @@ async function step(c: Challenge) {
     return chain.now > c.acceptedAt + START_WINDOW ? call("refund", [before]) : undefined;
   }
   const { rounds, price } = await priceProof(c.phase, c.endsAt!, m.betMaxAge, latest, feed.get);
+  if (price === null && chain.now <= c.endsAt! + REFUND_WAIT) return;
   return call(price === null ? "refund" : "finish", rounds);
 }
 

@@ -88,7 +88,7 @@ async function open(browser: Awaited<ReturnType<typeof chromium.launch>>, who: A
 }
 const errors: string[] = [];
 const connect = async (page: Page) => {
-  await page.locator("header button").click();
+  await page.locator("header button.solid").click();
   await page.locator("dialog button.row").first().click();
   await page.locator("header .wallet").waitFor();
 };
@@ -147,17 +147,17 @@ try {
   await a.getByRole("button", { name: "$50", exact: true }).click();
   await a.getByRole("button", { name: /Get \$1,000/ }).click();
   // A price that gets worse between the screen and the wallet must stop the purchase.
-  await a.getByRole("button", { name: /Make your mark for \$50/ }).waitFor({ timeout: 30_000 });
+  await a.getByRole("button", { name: /Buy call for \$50/ }).waitFor({ timeout: 30_000 });
   await a.waitForResponse((r) => r.url().includes("/api/quote") && r.ok());
   await a.route("**/api/quote*", async (route) => {
     const res = await route.fetch();
     const body = await res.json();
     await route.fulfill({ response: res, json: { ...body, breakEven: body.breakEven * 1.03 } });
   }, { times: 1 });
-  await a.getByRole("button", { name: /Make your mark for \$50/ }).click();
+  await a.getByRole("button", { name: /Buy call for \$50/ }).click();
   await a.getByText("The price moved while you were deciding").waitFor({ timeout: 30_000 });
   step("a worse price stopped the purchase");
-  await a.getByRole("button", { name: /Make your mark for \$50/ }).click({ timeout: 30_000 });
+  await a.getByRole("button", { name: /Buy call for \$50/ }).click({ timeout: 30_000 });
   await a.waitForURL(/#\/bet\/0$/, { timeout: 30_000 });
   await a.locator(".take").waitFor({ timeout: 30_000 });
   await new Promise((r) => setTimeout(r, 3000));
@@ -177,9 +177,27 @@ try {
   await a.locator(".ticket .choices span", { hasText: "1 day" }).click();
   await a.locator(".summary").waitFor({ timeout: 30_000 });
   await shot(a, "3-trade");
-  await a.getByRole("button", { name: /Make your mark/ }).click({ timeout: 30_000 });
+  await a.getByRole("button", { name: /Buy call for/ }).click({ timeout: 30_000 });
   await a.waitForURL(/#\/bet\/1$/, { timeout: 30_000 });
   step("bought the S&P 500, which only ends while New York is open");
+
+  // Pro: pick a strike from the chain and get exactly that one.
+  await a.goto(`${SITE}/#/trade/SOL`);
+  await a.getByRole("button", { name: "Pro", exact: true }).click();
+  const ask = a.locator(".chain td.put button").first();
+  const strike = Number((await ask.getAttribute("aria-label", { timeout: 30_000 }))!.split(" put")[0].replaceAll(",", ""));
+  await ask.click();
+  await a.getByRole("button", { name: /Buy put for/ }).waitFor();
+  await a.locator(".contract", { hasText: "Put" }).waitFor({ timeout: 30_000 });
+  await shot(a, "3-pro");
+  await a.getByRole("button", { name: /Buy put for/ }).click({ timeout: 30_000 });
+  await a.waitForURL(/#\/bet\/2$/, { timeout: 30_000 });
+  const picked = await until("the put", async () => (await get("option?id=2")).option);
+  assert.deepEqual([picked.market, picked.up, picked.strike], ["SOL", false, strike]);
+  await a.goto(`${SITE}/#/portfolio`);
+  await a.getByText(/^SOL .* Put$/).waitFor({ timeout: 30_000 });
+  await a.getByRole("button", { name: "Basic", exact: true }).click();
+  step(`bought the SOL ${strike} put from the chain in Pro`);
 
   await a.goto(`${SITE}/#/challenges`);
   await a.getByRole("button", { name: "15 min" }).click();

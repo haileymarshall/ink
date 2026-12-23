@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname } from "node:path";
 import { isAddress, type Address } from "viem";
+import { cappedGreeks, YEAR_SECONDS } from "../../engine/src/pricing.ts";
 import { buyBackTypes, quoteTypes } from "./abi.ts";
 import { expiryFor, reportsBetween } from "./calendar.ts";
 import { config, loop, message, quoter } from "./chain.ts";
@@ -12,6 +13,7 @@ import * as desk from "./desk.ts";
 import { cache, limiter } from "./limits.ts";
 import * as nado from "./nado.ts";
 import { makeTerms } from "./quote.ts";
+import { chainRows, sellable } from "./strikes.ts";
 
 /** Longest an option may run in the contract, less a margin. */
 const MAX_RUN = 12 * 86400 - 3600;
@@ -49,7 +51,11 @@ async function quote(params: URLSearchParams) {
   if (!expiry || expiry - status.now > MAX_RUN) throw new Refused("The market is closed around then, pick another length");
   if (reportsBetween(m.reports, status.now, expiry)) throw new Refused(`${m.name} may report results before then, so bets on it are paused`);
 
-  const terms = makeTerms({ isCall: side === "up", spot: m.spot, vol: m.vol, budget, expiry, now: status.now, strikeStep: m.strikeStep, markup: m.markup });
+  const strike = params.has("strike") ? Number(params.get("strike")) : undefined;
+  const view = { spot: m.spot, vol: m.vol, now: status.now, expiry };
+  if (strike !== undefined && !sellable(side === "up", strike, view)) throw new Refused("The market has moved away from this strike, pick another one");
+
+  const terms = makeTerms({ isCall: side === "up", strike, spot: m.spot, vol: m.vol, budget, expiry, now: status.now, strikeStep: m.strikeStep, markup: m.markup });
   if (Number(terms.maxPayout - terms.premium) / 1e6 > status.riskLeft) throw new Refused("Today's limit has been reached. Try a smaller amount, or come back later");
   if (status.freeReserve + terms.premium < terms.maxPayout) throw new Refused("Sold out for now");
   const { breakEven, capPrice, chance, ...rest } = terms;
@@ -66,7 +72,22 @@ async function quote(params: URLSearchParams) {
     primaryType: "Quote",
     message: q,
   });
-  return { quote: q, signature, spot: m.spot, breakEven, capPrice, chance, markup: m.markup };
+  const width = Math.abs(capPrice - Number(rest.strike) / 1e8);
+  const greeks = cappedGreeks(side === "up" ? "call" : "put", m.spot, Number(rest.strike) / 1e8, width, (expiry - status.now) / YEAR_SECONDS, m.vol);
+  return { quote: q, signature, spot: m.spot, vol: m.vol, breakEven, capPrice, chance, markup: m.markup, greeks };
+}
+
+/** Every strike on sale in one market, for each length. */
+function chain(params: URLSearchParams) {
+  const m = market(params);
+  const wait = desk.notReady(m);
+  if (wait) throw new Refused(wait);
+  return cfg.DAYS.map((days) => {
+    const expiry = expiryFor(status.now, days, m.marketHours);
+    const closed = !expiry || expiry - status.now > MAX_RUN ? "The market is closed around then."
+      : reportsBetween(m.reports, status.now, expiry) ? `${m.name} may report results before then, so nothing is sold.` : null;
+    return { days, expiry, closed, rows: closed ? [] : chainRows({ spot: m.spot, vol: m.vol, now: status.now, expiry: expiry! }, m) };
+  });
 }
 
 async function cashOut(params: URLSearchParams) {
@@ -125,7 +146,7 @@ function state() {
         high: Math.max(m.spot, ...recent.map((c) => c[2])),
         low: Math.min(m.spot, ...recent.map((c) => c[3])),
         spark: [before, ...recent.map((c) => c[4]).slice(0, -1), m.spot],
-        sold: m.sold, target: m.target, position: m.position, hedgeError: m.hedgeError,
+        funding: m.funding, sold: m.sold, target: m.target, position: m.position, hedgeError: m.hedgeError,
       };
     }),
   };
@@ -173,6 +194,7 @@ const server = createServer(async (req, res) => {
     switch (url.pathname) {
       case "/api/state": return json(res, 200, state());
       case "/api/quote": return json(res, 200, await quote(url.searchParams));
+      case "/api/chain": return json(res, 200, chain(url.searchParams));
       case "/api/candles": return json(res, 200, await candles(url.searchParams));
       case "/api/cashout": return json(res, 200, await cashOut(url.searchParams));
       case "/api/challenges": {
@@ -225,4 +247,5 @@ loop("challenge results", 3, bets.advance);
 loop("test feeds", 3, () => desk.publishTestFeeds(bets.all));
 loop("prices", 3, desk.refreshPrices, true);
 loop("history", 120, desk.refreshHistory, true);
+loop("funding", 300, desk.refreshFunding, true);
 loop("hedge", 15, desk.hedge);

@@ -24,6 +24,8 @@ export const BET_PUBLISH_SECONDS = 120;
 /** Kept from the model value when a buyer closes early. Covers undoing the hedge and price moves while they confirm. */
 export const CASH_OUT_FEE = 0.03;
 export const CASH_OUT_SECONDS = 30;
+/** The contracts believe that there is no final price only after this long. */
+export const REFUND_WAIT = 86400;
 /** No early closing this close to the end, when value can jump faster than a wallet can confirm. */
 export const CASH_OUT_STOP = 300;
 /** Never price below this volatility, however quiet the last two weeks were. */

@@ -4,6 +4,8 @@ export interface Market {
   id: number; open: boolean; betsOpen: boolean; stale: boolean;
   symbol: string; name: string; group: string; testFeed: boolean; spot: number; vol: number;
   change: number; high: number; low: number; spark: number[];
+  /** What a long position on Nado pays per day, as a fraction. */
+  funding: number | null;
   sold: number; target: number; position: number; hedgeError: string | null;
 }
 export interface State {
@@ -13,11 +15,17 @@ export interface State {
   totals: { sold: number; open: number; spent: number; paidOut: number };
   markets: Market[];
 }
+export interface Greeks { delta: number; gamma: number; theta: number; vega: number }
+/** One strike, one direction. Prices are for one unit of the market. */
+export interface ChainSide extends Greeks { ask: number; bid: number; breakEven: number; capPrice: number }
+export interface Expiry { days: number; expiry: number | null; closed: string | null; rows: { strike: number; call: ChainSide | null; put: ChainSide | null }[] }
 export interface Option {
   id: string; buyer: string; market: string; up: boolean; strike: number; size: number; cost: number; max: number;
   breakEven: number; capPrice: number; expiry: number; openedAt: number | null; closed: boolean;
   settlementPrice: number | null; payout: number | null; value: number | null;
   cashedOut: boolean; cashOut: number | null;
+  /** For one unit. Null once it has ended. */
+  greeks: Greeks | null;
 }
 export interface Challenge {
   id: number; market: string; makerUp: boolean; status: "open" | "starting" | "live" | "won" | "refunded"; stake: number; pot: number;
@@ -26,7 +34,7 @@ export interface Challenge {
 }
 export interface Quote {
   quote: { isCall: boolean; strike: string; size: string; expiry: string; premium: string; maxPayout: string; [k: string]: unknown };
-  signature: `0x${string}`; spot: number; breakEven: number; capPrice: number; chance: number; markup: number;
+  signature: `0x${string}`; spot: number; breakEven: number; capPrice: number; chance: number; markup: number; vol: number; greeks: Greeks;
 }
 
 /** An error whose message is written for the person using the site. */
