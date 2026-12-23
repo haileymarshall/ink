@@ -3,8 +3,9 @@ import {
 } from "lightweight-charts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { usePoll, type Market } from "./api.ts";
-import { pressure, Stroke, thin, useSize, type Dab } from "./brush.tsx";
+import { thin, useSize } from "./brush.tsx";
 import { price, priceDigits, signed, usd } from "./format.ts";
+import { Ridge, type Peak } from "./ridge.tsx";
 
 const css = (name: string, from: Element = document.querySelector(".chart") ?? document.documentElement) => getComputedStyle(from).getPropertyValue(name).trim();
 
@@ -12,14 +13,14 @@ export interface Level { price: number; label: string }
 type Candle = [number, number, number, number, number];
 const INTERVALS = [["5m", "5 min"], ["15m", "15 min"], ["1h", "1 hour"], ["4h", "4 hours"], ["1d", "1 day"]];
 
-const STYLES = [["brush", "Brush"], ["candles", "Candles"], ["line", "Line"]] as const;
+const STYLES = [["ink", "Ink"], ["candles", "Candles"], ["line", "Line"]] as const;
 
 export function PriceChart({ market, levels }: { market: Market; levels: Level[] }) {
   const [interval, setLength] = useState("1h");
-  const [style, setStyle] = useState<(typeof STYLES)[number][0]>("brush");
+  const [style, setStyle] = useState<(typeof STYLES)[number][0]>("ink");
   const { data, stale, error } = usePoll<Candle[]>(`candles?market=${market.symbol}&interval=${interval}`, 15);
   return (
-    <section class={`chart${style === "brush" ? "" : " paper"}`}>
+    <section class={`chart${style === "ink" ? "" : " paper"}`}>
       <div class="chart-bar">
         <div class="tabs" role="group" aria-label="Candle length">
           {INTERVALS.map(([id, label]) => (
@@ -30,8 +31,8 @@ export function PriceChart({ market, levels }: { market: Market; levels: Level[]
           {STYLES.map(([id, label]) => <button key={id} type="button" aria-pressed={style === id} onClick={() => setStyle(id)}>{label}</button>)}
         </div>
       </div>
-      {style === "brush"
-        ? <BrushChart market={market} data={stale ? null : data} id={`${market.symbol}${interval}`} level={levels[0]} />
+      {style === "ink"
+        ? <InkChart market={market} data={stale ? null : data} id={`${market.symbol}${interval}`} level={levels[0]} />
         : <Plot {...{ market, levels, data, stale, interval }} candles={style === "candles"} />}
       {error && !data && <p class="chart-error">The chart could not load. It will try again shortly.</p>}
     </section>
@@ -112,29 +113,42 @@ function Plot({ market, levels, data, stale, interval, candles }: PlotProps) {
   return <div class={`chart-box${stale ? " loading" : ""}`} ref={box} role="img" aria-label={`${market.name} price chart, now ${price(market.spot)}`} />;
 }
 
-/** The last 72 candles as one stroke of the brush, with the price a bet needs drawn across it. */
-export function BrushChart({ market, data, id, level }: { market: Market; data: Candle[] | null; id: string; level?: Level }) {
+const SPAN = 72;
+
+/** The last 72 candles as a mountain ridge, the two stretches before them as hills behind it. */
+export function InkChart({ market, data, id, level }: { market: Market; data: Candle[] | null; id: string; level?: Level }) {
   const [box, { w, h }] = useSize<HTMLDivElement>({ w: 760, h: 400 });
-  const closes = (data ?? []).slice(-73, -1).map((c, i): [number, number] => [i, c[4]]);
-  const line = thin([...closes, [closes.length, market.spot]], w < 600 ? 12 : 18);
+  const closes = (data ?? []).slice(0, -1).map((c) => c[4]);
+  const line = thin([...closes.slice(-SPAN), market.spot].map((p, i): [number, number] => [i, p]), w < 600 ? 34 : 56);
   const all = [...line.map((p) => p[1]), ...(level ? [level.price] : [])];
   const [lo, hi] = [Math.min(...all), Math.max(...all)];
-  const size = Math.min(18, Math.max(9, w / 52));
-  const edge = size * 2;
-  const y = (p: number) => edge + (1 - (p - lo) / (hi - lo || 1)) * (h - 2 * edge);
-  const dabs = line.map(([i, p], k): Dab => [edge / 2 + (i / Math.max(1, closes.length)) * (w - edge), y(p), pressure(k, line.length)]);
+  const end = w - Math.max(44, w * 0.09);
+  const y = (p: number) => 30 + (1 - (p - lo) / (hi - lo || 1)) * (h * 0.74 - 30);
+  const last = line[line.length - 1][0] || 1;
+  const peaks = line.map(([i, p]): Peak => [(i / last) * end, y(p)]);
+  const behind = [2, 1].flatMap((back) => {
+    const part = closes.slice(-SPAN * (back + 1), -SPAN * back);
+    if (part.length < SPAN) return [];
+    const [min, max] = [Math.min(...part), Math.max(...part)];
+    const top = h * (back === 2 ? 0.24 : 0.4);
+    return [thin(part.map((p, i): [number, number] => [i, p]), 22).map(([i, p]): Peak => [(i / (SPAN - 1)) * w, top + (1 - (p - min) / (max - min || 1)) * h * 0.24])];
+  });
+  const goal = level ? y(level.price) : 0;
+  const under = goal < h / 2;
+  const [tx, ty] = peaks[peaks.length - 1];
   return (
-    <div class="brush-chart" ref={box} role="img" aria-label={`${market.name} price as one brush stroke, now ${price(market.spot)}`}>
-      {data && level && <p class={`goal${y(level.price) < h / 2 ? " under" : ""}`} style={{ top: `${y(level.price)}px` }}>{level.label} <b>{price(level.price, market.spot)}</b></p>}
-      {data && <Stroke id={id} dabs={dabs} width={w} height={h} size={size} drops={26} />}
+    <div class="ink-chart" ref={box} role="img" aria-label={`${market.name} price as an ink mountain, now ${price(market.spot)}`}>
+      {data && <Ridge id={id} peaks={peaks} behind={behind} width={w} height={h} birds />}
+      {data && level && <p class={`goal${under ? " under" : ""}`} style={{ top: `${goal}px` }}><span>{level.label} <b>{price(level.price, market.spot)}</b></span></p>}
+      {data && <i class="moon" style={{ left: `${tx}px`, top: `${ty}px` }} />}
     </div>
   );
 }
 
-/** The brush chart on its own, for pages without chart controls. */
-export function BrushPicture({ market }: { market: Market }) {
+/** The ink chart on its own, for pages without chart controls. */
+export function InkPicture({ market }: { market: Market }) {
   const { data } = usePoll<Candle[]>(`candles?market=${market.symbol}&interval=1h`, 60);
-  return <BrushChart market={market} data={data} id={market.symbol} />;
+  return <InkChart market={market} data={data} id={market.symbol} />;
 }
 
 export function Spark({ points, up }: { points: number[]; up: boolean }) {

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { usePoll, type Market, type State } from "./api.ts";
-import { pressure, Stroke, thin, useSize } from "./brush.tsx";
+import { thin, useSize } from "./brush.tsx";
 import { price } from "./format.ts";
+import { Ridge, type Peak } from "./ridge.tsx";
 
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -68,8 +69,7 @@ export function LiveChart({ market, since, end, now, up, lines, target }: {
   const y = (p: number) => h - ((p - lo + pad) / (hi - lo + 2 * pad)) * h;
   const begun = Math.max(0, points.findIndex(([t]) => t >= since));
   const before = points.slice(0, begun + 1).map(([t, p]) => `${x(t).toFixed(1)},${y(p).toFixed(1)}`).join(" ");
-  const line = thin(points.slice(begun), 36);
-  const dabs = line.map(([t, p], i): [number, number, number] => [x(t), y(p), pressure(i, line.length)]);
+  const peaks = thin(points.slice(begun), 60).map(([t, p]): Peak => [x(t), y(p)]);
   const winning = up ? market.spot > target : market.spot < target;
   const zone = y(target);
 
@@ -84,7 +84,7 @@ export function LiveChart({ market, since, end, now, up, lines, target }: {
         {lines.map((l) => <line key={l.label} class={`level ${l.tone ?? "plain"}`} x1="0" x2={w - right} y1={y(l.price)} y2={y(l.price)} />)}
         <polyline class="trail before" points={before} />
       </svg>
-      <Stroke id={market.symbol} dabs={dabs} width={w} height={h} size={Math.max(5, h / 42)} />
+      <Ridge id={market.symbol} peaks={peaks} width={w - right} height={h} />
       <svg width={w} height={h} aria-hidden="true">
         <circle class="halo" cx={x(now)} cy={y(market.spot)} r="16" />
         <circle class="tip" cx={x(now)} cy={y(market.spot)} r="8" />
