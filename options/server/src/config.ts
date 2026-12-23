@@ -10,7 +10,15 @@ export const QUOTE_SECONDS = 45;
 export const MAX_FEED_GAP = 0.01;
 /** Test feeds are rewritten once they are this far off, or this old. */
 export const PUBLISH_GAP = 0.0025;
-export const PUBLISH_SECONDS = 120;
+export const PUBLISH_SECONDS = 3600;
+/** The same, for a feed that a running bet between two people depends on. */
+export const BET_PUBLISH_GAP = 0.001;
+export const BET_PUBLISH_SECONDS = 120;
+/** Kept from the model value when a buyer closes early. Covers undoing the hedge and price moves while they confirm. */
+export const CASH_OUT_FEE = 0.03;
+export const CASH_OUT_SECONDS = 30;
+/** No early closing this close to the end, when value can jump faster than a wallet can confirm. */
+export const CASH_OUT_STOP = 300;
 /** Never price below this volatility, however quiet the last two weeks were. */
 export const MIN_VOL = 0.2;
 /** Rebalance once the hedge is off by this share of everything sold. */
@@ -41,11 +49,20 @@ export const MARKETS: MarketConfig[] = [
   { symbol: "QQQ", name: "Nasdaq 100", group: "Stocks", productId: 98, strikeStep: 0.01, markup: 0.3 },
   { symbol: "NVDA", name: "Nvidia", group: "Stocks", productId: 112, strikeStep: 0.01, markup: 0.35 },
   { symbol: "TSLA", name: "Tesla", group: "Stocks", productId: 114, strikeStep: 0.01, markup: 0.25 },
+  { symbol: "AAPL", name: "Apple", group: "Stocks", productId: 102, strikeStep: 0.01, markup: 0.25 },
+  { symbol: "GOOGL", name: "Google", group: "Stocks", productId: 106, strikeStep: 0.01, markup: 0.3 },
+  { symbol: "META", name: "Meta", group: "Stocks", productId: 108, strikeStep: 0.01, markup: 0.25 },
+  { symbol: "AMZN", name: "Amazon", group: "Stocks", productId: 104, strikeStep: 0.01, markup: 0.25 },
+  { symbol: "MSFT", name: "Microsoft", group: "Stocks", productId: 110, strikeStep: 0.01, markup: 0.25 },
+  { symbol: "AMD", name: "AMD", group: "Stocks", productId: 126, strikeStep: 0.01, markup: 0.3 },
 ];
 
 export interface Config {
   rpcUrl: string;
   desk: Address;
+  challenges: Address;
+  /** A replaced contract that still has open options to hedge and pay out. */
+  oldDesk: Address | null;
   key: Hex;
   /** Orders go here. Test network. */
   gateway: string;
@@ -65,6 +82,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     rpcUrl: env.RPC_URL || "https://rpc-gel-sepolia.inkonchain.com",
     desk: getAddress(need("DESK_ADDRESS")),
+    challenges: getAddress(need("CHALLENGES_ADDRESS")),
+    oldDesk: env.OLD_DESK_ADDRESS ? getAddress(env.OLD_DESK_ADDRESS) : null,
     key,
     gateway: env.NADO_GATEWAY || "https://gateway.test.nado.xyz/v1",
     archive: env.NADO_ARCHIVE || "https://archive.prod.nado.xyz/v1",

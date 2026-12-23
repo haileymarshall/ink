@@ -3,7 +3,10 @@ import { parseAbi } from "viem";
 export const deskAbi = parseAbi([
   "struct Quote { address buyer; uint256 marketId; bool isCall; uint256 strike; uint256 size; uint256 expiry; uint256 premium; uint256 maxPayout; uint256 deadline; uint256 nonce; }",
   "struct Option { address buyer; uint32 marketId; uint40 expiry; bool isCall; bool closed; uint256 strike; uint256 size; uint256 premium; uint256 maxPayout; }",
+  "struct BuyBack { uint256 id; uint256 amount; uint256 deadline; }",
   "function buy(Quote q, bytes signature) returns (uint256)",
+  "function cashOut(BuyBack b, bytes signature)",
+  "function cashedOut(uint256 id) view returns (uint256)",
   "function recordPrice(uint256 marketId, uint256 expiry, uint80 roundId)",
   "function settle(uint256 id) returns (uint256)",
   "function refund(uint256 id)",
@@ -17,10 +20,32 @@ export const deskAbi = parseAbi([
   "function paused() view returns (bool)",
   "function usd() view returns (address)",
   "function markets(uint256) view returns (address feed, uint32 maxPriceAge, bool open)",
+  "event Bought(uint256 indexed id, address indexed buyer, uint256 indexed marketId, uint256 premium)",
   "error BuyingPaused()", "error MarketClosed()", "error NotBuyer()", "error QuoteExpired()", "error QuoteAlreadyUsed()",
   "error BadSignature()", "error BadTerms()", "error OverLimit()", "error ReserveTooLow()", "error StalePrice()",
   "error NotExpired()", "error WrongRound()", "error PriceNotRecorded()", "error PriceAlreadyRecorded()",
-  "error AlreadyClosed()", "error RefundNotReady()",
+  "error AlreadyClosed()", "error RefundNotReady()", "error AlreadyExpired()",
+]);
+
+export const challengesAbi = parseAbi([
+  "struct Challenge { address maker; uint32 marketId; uint32 duration; bool makerUp; uint8 status; uint16 feeBps; address taker; uint40 joinBy; uint40 acceptedAt; address opponent; uint96 stake; uint128 startPrice; uint128 endPrice; address winner; }",
+  "function create(uint32 marketId, bool up, uint96 stake, uint32 duration, uint32 joinWindow, address opponent) returns (uint256)",
+  "function accept(uint256 id)",
+  "function cancel(uint256 id)",
+  "function start(uint256 id, uint80 roundId)",
+  "function finish(uint256 id, uint80 roundId)",
+  "function refund(uint256 id)",
+  "function getChallenge(uint256 id) view returns (Challenge)",
+  "function challengeCount() view returns (uint256)",
+  "function marketCount() view returns (uint256)",
+  "function markets(uint256) view returns (address feed, uint32 maxPriceAge, bool open)",
+  "function minStake() view returns (uint96)",
+  "function maxStake() view returns (uint96)",
+  "function feeBps() view returns (uint16)",
+  "function paused() view returns (bool)",
+  "event Created(uint256 indexed id, address indexed maker, uint256 indexed marketId, uint256 stake)",
+  "error NewBetsPaused()", "error MarketClosed()", "error BadTerms()", "error WrongStatus()", "error JoinClosed()", "error NotInvited()",
+  "error NotMaker()", "error NotExpired()", "error WrongRound()", "error StalePrice()", "error RefundNotReady()",
 ]);
 
 /**
@@ -61,5 +86,13 @@ export const quoteTypes = {
     { name: "maxPayout", type: "uint256" },
     { name: "deadline", type: "uint256" },
     { name: "nonce", type: "uint256" },
+  ],
+} as const;
+
+export const buyBackTypes = {
+  BuyBack: [
+    { name: "id", type: "uint256" },
+    { name: "amount", type: "uint256" },
+    { name: "deadline", type: "uint256" },
   ],
 } as const;

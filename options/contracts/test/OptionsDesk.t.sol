@@ -77,7 +77,8 @@ abstract contract Fixture is Test {
             strikeToleranceBps: 200,
             maxPayoutMultiple: 10,
             maxPayoutPerOption: 5_000e6,
-            maxLockedPerMarket: 8_000e6
+            maxLockedPerMarket: 8_000e6,
+            maxDailyBuyBackLoss: 1_000e6
         });
     }
 
@@ -106,6 +107,29 @@ abstract contract Fixture is Test {
         bytes memory sig = sign(q, QUOTER_KEY);
         vm.prank(q.buyer);
         return desk.buy(q, sig);
+    }
+
+    function signOffer(OptionsDesk.BuyBack memory b, uint256 key) internal view returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, desk.buyBackDigest(b));
+        return abi.encodePacked(r, s, v);
+    }
+
+    function offer(uint256 id, uint256 amount) internal view returns (OptionsDesk.BuyBack memory) {
+        return OptionsDesk.BuyBack(id, amount, block.timestamp + 30);
+    }
+
+    function cashOut(uint256 id, uint256 amount) internal {
+        OptionsDesk.BuyBack memory b = offer(id, amount);
+        bytes memory sig = signOffer(b, QUOTER_KEY);
+        vm.prank(desk.getOption(id).buyer);
+        desk.cashOut(b, sig);
+    }
+
+    function expectCashOutRevert(OptionsDesk.BuyBack memory b, bytes4 err) internal {
+        bytes memory sig = signOffer(b, QUOTER_KEY);
+        vm.expectRevert(err);
+        vm.prank(buyer);
+        desk.cashOut(b, sig);
     }
 
     function expectBuyRevert(OptionsDesk.Quote memory q, bytes4 err) internal {
@@ -239,6 +263,66 @@ contract OptionsDeskTest is Fixture {
         buy(quote(true));
     }
 
+    function test_cashOutPaysAndFreesTheReserve() public {
+        OptionsDesk.Quote memory q = quote(true);
+        uint256 id = buy(q);
+        uint256 before = usd.balanceOf(buyer);
+        cashOut(id, 180e6);
+        assertEq(usd.balanceOf(buyer) - before, 180e6);
+        assertEq(desk.cashedOut(id), 180e6);
+        assertEq(desk.locked(), 0);
+        assertEq(desk.lockedIn(0), 0);
+        expectCashOutRevert(offer(id, 180e6), OptionsDesk.AlreadyClosed.selector);
+        expireAt(q.expiry, 90_000e8);
+        vm.expectRevert(OptionsDesk.AlreadyClosed.selector);
+        desk.settle(id);
+    }
+
+    function test_cashOutChecks() public {
+        OptionsDesk.Quote memory q = quote(true);
+        uint256 id = buy(q);
+        OptionsDesk.BuyBack memory b = offer(id, 90e6);
+        bytes memory bad = signOffer(b, 0xBAD);
+        vm.prank(buyer);
+        vm.expectRevert(OptionsDesk.BadSignature.selector);
+        desk.cashOut(b, bad);
+        bytes memory good = signOffer(b, QUOTER_KEY);
+        vm.expectRevert(OptionsDesk.NotBuyer.selector);
+        desk.cashOut(b, good);
+        b.amount = 91e6; // tampered after signing
+        vm.prank(buyer);
+        vm.expectRevert(OptionsDesk.BadSignature.selector);
+        desk.cashOut(b, good);
+
+        expectCashOutRevert(offer(id, 0), OptionsDesk.BadTerms.selector);
+        expectCashOutRevert(offer(id, 500e6 + 1), OptionsDesk.BadTerms.selector);
+        b = offer(id, 90e6);
+        vm.warp(b.deadline + 1);
+        expectCashOutRevert(b, OptionsDesk.QuoteExpired.selector);
+        vm.prank(owner);
+        desk.setPaused(true);
+        expectCashOutRevert(offer(id, 90e6), OptionsDesk.BuyingPaused.selector);
+        vm.prank(owner);
+        desk.setPaused(false);
+        vm.warp(q.expiry);
+        expectCashOutRevert(offer(id, 90e6), OptionsDesk.AlreadyExpired.selector);
+    }
+
+    /// Someone holding a stolen quoter key cannot loop buy and cash out until the reserve is gone.
+    function test_cashOutLossesAreCappedPerDay() public {
+        cashOut(buy(quote(true)), 500e6); // 400 above cost
+        cashOut(buy(quote(true)), 500e6); // 800
+        uint256 id = buy(quote(true));
+        expectCashOutRevert(offer(id, 301e6), OptionsDesk.OverLimit.selector);
+        cashOut(id, 300e6); // exactly 1,000
+        id = buy(quote(true));
+        expectCashOutRevert(offer(id, 101e6), OptionsDesk.OverLimit.selector);
+        cashOut(id, 99e6); // closing at a loss to the buyer is always allowed
+        id = buy(quote(true));
+        vm.warp(block.timestamp + 1 days);
+        cashOut(id, 101e6);
+    }
+
     function test_stalePriceBlocksBuying() public {
         vm.warp(block.timestamp + 2 hours + 1);
         expectBuyRevert(quote(true), OptionsDesk.StalePrice.selector);
@@ -355,7 +439,7 @@ contract Handler is Fixture {
         q.maxPayout = q.premium * bound(multiple, 1, 10);
         q.expiry = block.timestamp + bound(hoursOut, 1, 192) * 1 hours;
         feed.push(spot, block.timestamp);
-        (,,,, uint256 cap, uint256 marketCap) = desk.limits();
+        (,,,, uint256 cap, uint256 marketCap,) = desk.limits();
         if (q.maxPayout > cap || desk.lockedIn(0) + q.maxPayout > marketCap) return;
         if (desk.freeReserve() + q.premium < q.maxPayout) return;
         open.push(buy(q));
@@ -376,6 +460,17 @@ contract Handler is Fixture {
             expireAt(expiry, int256(bound(price, 1e8, 200_000e8)));
         }
         desk.settle(id);
+        _drop(pick);
+    }
+
+    function cashOutOne(uint256 pick, uint256 amount) external {
+        if (open.length == 0) return;
+        pick = bound(pick, 0, open.length - 1);
+        OptionsDesk.Option memory o = desk.getOption(open[pick]);
+        if (block.timestamp >= o.expiry) return;
+        (,,,,,, uint256 cap) = desk.limits();
+        uint256 most = o.premium + cap - desk.buyBackLoss(block.timestamp / 1 days);
+        cashOut(open[pick], bound(amount, 1, most < o.maxPayout ? most : o.maxPayout));
         _drop(pick);
     }
 
@@ -410,12 +505,13 @@ contract OptionsDeskInvariants is Test {
     function setUp() public {
         handler = new Handler();
         handler.setUp();
-        bytes4[] memory s = new bytes4[](5);
+        bytes4[] memory s = new bytes4[](6);
         s[0] = Handler.buyOne.selector;
         s[1] = Handler.settleOne.selector;
         s[2] = Handler.wait_.selector;
         s[3] = Handler.withdraw.selector;
         s[4] = Handler.deposit.selector;
+        s[5] = Handler.cashOutOne.selector;
         targetSelector(FuzzSelector(address(handler), s));
         targetContract(address(handler));
     }

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cappedPrice } from "../../engine/src/pricing.ts";
+import type { Challenge } from "../src/challenges.ts";
+import { feedDue, type Feed } from "../src/feeds.ts";
 import { hedgeOrder, optionValue, targetPosition, type OpenOption } from "../src/hedge.ts";
 import { buildOrder, recentVol, subaccount, type Candle } from "../src/nado.ts";
 import { makeTerms } from "../src/quote.ts";
-import { roundAt, type Round } from "../src/rounds.ts";
+import { roundAfter, roundAt, type Round } from "../src/rounds.ts";
 
 const NOW = 1_800_000_123;
 const terms = (isCall: boolean, over = {}) =>
@@ -77,6 +79,9 @@ test("finds the round in force at any moment", async () => {
   }
   assert.equal(await roundAt(latest.updatedAt, latest, get), null);
   assert.equal(await roundAt(999, latest, get), null);
+  assert.equal((await roundAfter(1000, latest, get))?.price, 1n);
+  assert.equal((await roundAfter(1009, latest, get))?.price, 1n);
+  assert.equal(await roundAfter(latest.updatedAt, latest, get), null);
 });
 
 test("an option is worth its price less the markup at first, and its payout at the end", () => {
@@ -95,4 +100,24 @@ test("volatility skips the unfinished hour and fills hours without trades", () =
   assert.equal(recentVol([...flat, candle(hour, 500)], now), 0);
   assert.equal(recentVol(flat.filter((_, i) => i % 3 !== 1), now), 0);
   assert.throws(() => recentVol(flat.slice(-100), now));
+});
+
+test("test feeds publish only when something depends on them", () => {
+  const feed = (at: number, price = 100): Feed => ({ address: "0x01", hub: "0x02", round: 5n, price, at });
+  const bet = (over: Partial<Challenge>) => ({ status: "live", acceptedAt: NOW - 1000, endsAt: NOW + 1000, ...over }) as Challenge;
+  const idle = (f: Feed, spot = 100) => feedDue(f, spot, NOW, false, [], []);
+  assert.equal(idle({ ...feed(0), round: 0n }), true, "a new feed needs a first price");
+  assert.equal(idle(feed(NOW - 90_000), 120), false, "no bets, nothing to pay for");
+  assert.equal(feedDue(feed(NOW - 60), 100.2, NOW, true, [], []), false);
+  assert.equal(feedDue(feed(NOW - 60), 100.3, NOW, true, [], []), true);
+  assert.equal(feedDue(feed(NOW - 3600), 100, NOW, true, [], []), true);
+  assert.equal(feedDue(feed(NOW - 60), 100, NOW, true, [NOW - 30], []), true, "an ended option waits for the next price");
+  assert.equal(feedDue(feed(NOW - 20), 100, NOW, true, [NOW - 30], []), false);
+  assert.equal(feedDue(feed(NOW - 60), 100, NOW, false, [], [bet({ status: "starting", acceptedAt: NOW - 5 })]), true);
+  assert.equal(feedDue(feed(NOW - 2), 100, NOW, false, [], [bet({ status: "starting", acceptedAt: NOW - 5 })]), false);
+  assert.equal(feedDue(feed(NOW - 60), 100.05, NOW, false, [], [bet({})]), false);
+  assert.equal(feedDue(feed(NOW - 60), 100.15, NOW, false, [], [bet({})]), true);
+  assert.equal(feedDue(feed(NOW - 120), 100, NOW, false, [], [bet({})]), true);
+  assert.equal(feedDue(feed(NOW - 60), 100, NOW, false, [], [bet({ endsAt: NOW - 10 })]), true);
+  assert.equal(feedDue(feed(NOW - 60), 120, NOW, false, [], [bet({ status: "won" }), bet({ status: "open" })]), false);
 });

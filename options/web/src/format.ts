@@ -13,6 +13,12 @@ export const short = (address: string) => `${address.slice(0, 6)}…${address.sl
 export const date = (t: number) =>
   new Date(t * 1000).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
+/** A countdown that ticks: 2d 4h, 3h 12m, 04:59. */
+export function clock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  return s >= 3600 ? span(s) : `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
 export function span(seconds: number): string {
   if (seconds < 60) return "under a minute";
   const d = Math.floor(seconds / 86400);

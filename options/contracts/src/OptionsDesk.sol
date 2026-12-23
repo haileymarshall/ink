@@ -16,7 +16,8 @@ interface IPriceFeed {
 
 /// @title Sells cash-settled options with a capped payout, backed in full by its own reserve.
 /// @notice Prices are signed off-chain by `quoter`. The contract holds every quote to the limits
-/// below, so a leaked quoter key can lose at most `maxLockedPerMarket` in each market.
+/// below, so a leaked quoter key can lose at most `maxLockedPerMarket` in each market, plus
+/// `maxDailyBuyBackLoss` for each day until it is replaced or sales are paused.
 /// Prices use 8 decimals, option size 18 and dollars 6.
 contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -41,6 +42,13 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         uint256 nonce;
     }
 
+    /// An offer to close an option early for cash.
+    struct BuyBack {
+        uint256 id;
+        uint256 amount;
+        uint256 deadline;
+    }
+
     struct Option {
         address buyer;
         uint32 marketId;
@@ -62,11 +70,14 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         uint16 maxPayoutMultiple;
         uint256 maxPayoutPerOption;
         uint256 maxLockedPerMarket;
+        /// Most that early closes may pay out above what those options cost, per UTC day.
+        uint256 maxDailyBuyBackLoss;
     }
 
     bytes32 public constant QUOTE_TYPEHASH = keccak256(
         "Quote(address buyer,uint256 marketId,bool isCall,uint256 strike,uint256 size,uint256 expiry,uint256 premium,uint256 maxPayout,uint256 deadline,uint256 nonce)"
     );
+    bytes32 public constant BUY_BACK_TYPEHASH = keccak256("BuyBack(uint256 id,uint256 amount,uint256 deadline)");
     /// If no settlement price can be recorded for this long after expiry, premiums are refundable.
     uint256 public constant REFUND_DELAY = 7 days;
     uint256 private constant BPS = 10_000;
@@ -85,6 +96,9 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
     mapping(uint256 marketId => uint256) public lockedIn;
     mapping(uint256 marketId => mapping(uint256 expiry => uint256)) public settlementPrice;
     mapping(bytes32 digest => bool) public quoteUsed;
+    /// What the buyer was paid for closing early. Zero for options that ran to the end.
+    mapping(uint256 id => uint256) public cashedOut;
+    mapping(uint256 day => uint256) public buyBackLoss;
 
     event MarketAdded(uint256 indexed marketId, address feed, uint32 maxPriceAge);
     event MarketOpenSet(uint256 indexed marketId, bool open);
@@ -95,6 +109,7 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
     event Bought(uint256 indexed id, address indexed buyer, uint256 indexed marketId, uint256 premium);
     event PriceRecorded(uint256 indexed marketId, uint256 indexed expiry, uint256 price, uint80 roundId);
     event Settled(uint256 indexed id, address indexed buyer, uint256 payout);
+    event CashedOut(uint256 indexed id, address indexed buyer, uint256 amount);
     event Refunded(uint256 indexed id, address indexed buyer, uint256 premium);
 
     error BuyingPaused();
@@ -107,6 +122,7 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
     error OverLimit();
     error ReserveTooLow();
     error StalePrice();
+    error AlreadyExpired();
     error NotExpired();
     error WrongRound();
     error PriceNotRecorded();
@@ -181,6 +197,31 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         (, int256 answer,, uint256 updatedAt,) = m.feed.latestRoundData();
         if (answer <= 0 || updatedAt + m.maxPriceAge < block.timestamp) revert StalePrice();
         return uint256(answer);
+    }
+
+    // --------------------------------------------------------------- cash out
+
+    /// @notice Closes an option before it ends, for the amount in a signed offer.
+    /// @dev Always covered: the amount is at most the payout already set aside for this option.
+    function cashOut(BuyBack calldata b, bytes calldata signature) external nonReentrant {
+        if (paused) revert BuyingPaused();
+        Option storage o = _options[b.id];
+        if (msg.sender != o.buyer) revert NotBuyer();
+        if (o.closed) revert AlreadyClosed();
+        if (block.timestamp > b.deadline) revert QuoteExpired();
+        if (block.timestamp >= o.expiry) revert AlreadyExpired();
+        if (b.amount == 0 || b.amount > o.maxPayout) revert BadTerms();
+        if (!SignatureChecker.isValidSignatureNow(quoter, buyBackDigest(b), signature)) revert BadSignature();
+
+        if (b.amount > o.premium) {
+            uint256 day = block.timestamp / 1 days;
+            buyBackLoss[day] += b.amount - o.premium;
+            if (buyBackLoss[day] > limits.maxDailyBuyBackLoss) revert OverLimit();
+        }
+        cashedOut[b.id] = b.amount;
+        _close(o);
+        emit CashedOut(b.id, o.buyer, b.amount);
+        usd.safeTransfer(o.buyer, b.amount);
     }
 
     // ------------------------------------------------------------ settlement
@@ -258,6 +299,10 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
 
     function quoteDigest(Quote calldata q) public view returns (bytes32) {
         return _hashTypedDataV4(keccak256(abi.encode(QUOTE_TYPEHASH, q)));
+    }
+
+    function buyBackDigest(BuyBack calldata b) public view returns (bytes32) {
+        return _hashTypedDataV4(keccak256(abi.encode(BUY_BACK_TYPEHASH, b)));
     }
 
     // ----------------------------------------------------------------- owner

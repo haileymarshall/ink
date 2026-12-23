@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
-import { createPublicClient, createWalletClient, custom, defineChain, http, parseAbi, type Address } from "viem";
-import { deskAbi, settled } from "../../server/src/abi.ts";
+import { createPublicClient, createWalletClient, custom, defineChain, http, parseAbi, parseEventLogs, zeroAddress, type Address } from "viem";
+import { challengesAbi, deskAbi, settled } from "../../server/src/abi.ts";
 import { api, type Quote, type State } from "./api.ts";
 
 export interface Wallet { id: string; name: string; icon: string | null; provider: any }
@@ -105,6 +105,16 @@ export function useAccount(state: State | null) {
     const { request: checked } = await settled(() => pub().simulateContract({ ...request, account: address! }), 4);
     const receipt = await pub().waitForTransactionReceipt({ hash: await client.writeContract(checked as any) });
     if (receipt.status !== "success") throw new Error("The transaction failed");
+    return receipt;
+  }
+
+  /** Lets `spender` take `cost`, asking the wallet only when needed. Returns how to word the next step. */
+  async function allow(spender: Address, cost: bigint, step: (text: string) => void) {
+    const allowed = await pub().readContract({ address: state!.usd, abi: usdAbi, functionName: "allowance", args: [address!, spender] });
+    if (allowed >= cost) return "Confirm";
+    step("Step 1 of 2: allow the payment in your wallet");
+    await send({ address: state!.usd, abi: usdAbi, functionName: "approve", args: [spender, cost] });
+    return "Step 2 of 2: confirm";
   }
 
   async function mint() {
@@ -114,20 +124,49 @@ export function useAccount(state: State | null) {
 
   async function buy(query: string, budget: number, step: (text: string) => void) {
     const cost = BigInt(Math.round(budget * 1e6));
-    const allowed = await pub().readContract({ address: state!.usd, abi: usdAbi, functionName: "allowance", args: [address!, state!.desk] });
-    if (allowed < cost) {
-      step("Step 1 of 2: allow the payment in your wallet");
-      await send({ address: state!.usd, abi: usdAbi, functionName: "approve", args: [state!.desk, cost] });
-    }
+    const confirm = await allow(state!.desk, cost, step);
     // Ask again: the price on screen may have expired while the wallet was open.
     const { quote, signature } = await api<Quote>(`quote?${query}&buyer=${address}`);
-    step(`${allowed < cost ? "Step 2 of 2: c" : "C"}onfirm the purchase in your wallet`);
+    step(`${confirm} the purchase in your wallet`);
     const args = Object.fromEntries(Object.entries(quote).map(([k, v]) => [k, typeof v === "string" && k !== "buyer" ? BigInt(v) : v]));
-    await send({ address: state!.desk, abi: deskAbi, functionName: "buy", args: [args, signature] });
+    const { logs } = await send({ address: state!.desk, abi: deskAbi, functionName: "buy", args: [args, signature] });
+    await refresh();
+    return String(parseEventLogs({ abi: deskAbi, logs, eventName: "Bought" })[0].args.id);
+  }
+
+  /** Closes an option early at the newest price. Returns what it paid. */
+  async function cashOut(id: string, atLeast: number) {
+    const { offer, signature, value } = await api<{ offer: Record<string, string>; signature: string; value: number }>(`cashout?id=${id}`);
+    if (value < atLeast * 0.98) throw new Error(`The price moved. It is now worth $${value.toFixed(2)}, try again if you still want to.`);
+    const args = Object.fromEntries(Object.entries(offer).map(([k, v]) => [k, BigInt(v)]));
+    await send({ address: state!.desk, abi: deskAbi, functionName: "cashOut", args: [args, signature] });
+    await refresh();
+    return value;
+  }
+
+  const bets = () => ({ address: state!.challenges.address, abi: challengesAbi });
+
+  async function createChallenge(c: { marketId: number; up: boolean; stake: number; duration: number; joinWindow: number; opponent: string }, step: (text: string) => void) {
+    const stake = BigInt(Math.round(c.stake * 1e6));
+    step(`${await allow(state!.challenges.address, stake, step)} the bet in your wallet`);
+    const args = [c.marketId, c.up, stake, c.duration, c.joinWindow, c.opponent || zeroAddress];
+    const { logs } = await send({ ...bets(), functionName: "create", args });
+    await refresh();
+    return String(parseEventLogs({ abi: challengesAbi, logs, eventName: "Created" })[0].args.id);
+  }
+
+  async function acceptChallenge(id: number, stake: number, step: (text: string) => void) {
+    step(`${await allow(state!.challenges.address, BigInt(Math.round(stake * 1e6)), step)} the bet in your wallet`);
+    await send({ ...bets(), functionName: "accept", args: [BigInt(id)] });
     await refresh();
   }
 
-  return { wallets, address, balance, gas, connect, disconnect, mint, buy };
+  async function cancelChallenge(id: number) {
+    await send({ ...bets(), functionName: "cancel", args: [BigInt(id)] });
+    await refresh();
+  }
+
+  return { wallets, address, balance, gas, connect, disconnect, mint, buy, cashOut, createChallenge, acceptChallenge, cancelChallenge };
 }
 export type Account = ReturnType<typeof useAccount>;
 
@@ -139,6 +178,9 @@ export function explain(e: any): string {
   const name = errorName(e);
   if (name === "QuoteExpired") return "That price ran out before you confirmed. Try again.";
   if (name === "OverLimit" || name === "ReserveTooLow") return "This market is sold out for now. Try a smaller amount.";
+  if (name === "AlreadyClosed" || name === "AlreadyExpired") return "This one has already ended.";
+  if (name === "WrongStatus" || name === "JoinClosed") return "Someone got there first, or this bet has closed.";
+  if (name === "NotInvited") return "This bet is for someone else.";
   if (name === "StalePrice") return "The price feed is behind. Try again in a minute.";
   if (/insufficient funds|exceeds the balance/i.test(e?.message ?? "")) return "You need a little test ETH for network fees.";
   return e?.shortMessage ?? e?.message ?? "Something went wrong. Try again.";

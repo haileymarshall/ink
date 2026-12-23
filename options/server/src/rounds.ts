@@ -31,3 +31,9 @@ export async function roundAt(time: number, latest: Round, get: (id: bigint) => 
   }
   return lo;
 }
+
+/** Finds the first feed round published after `time`, or null while there is none. */
+export async function roundAfter(time: number, latest: Round, get: (id: bigint) => Promise<Round>): Promise<Round | null> {
+  const before = await roundAt(time, latest, get);
+  return before && get(before.id + 1n);
+}

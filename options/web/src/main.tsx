@@ -3,13 +3,15 @@ import "./style.css";
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { usePoll, type Market, type Option, type Quote, type State } from "./api.ts";
+import { BetPage } from "./bet.tsx";
+import { ChallengePage, Challenges } from "./challenges.tsx";
 import { PayoffChart, PriceChart, Spark, type Payoff } from "./charts.tsx";
 import { amount, date, percent, price, short, signed, span, usd } from "./format.ts";
 import { explain, useAccount, type Account, type Wallet } from "./wallet.ts";
 
 const FAUCET = "https://inkonchain.com/faucet";
 const EXPLORER = "https://explorer-sepolia.inkonchain.com/address/";
-const PAGES = [["trade", "Trade"], ["portfolio", "Portfolio"], ["reserve", "Reserve"], ["how", "How it works"]] as const;
+const PAGES = [["trade", "Trade"], ["challenges", "Challenges"], ["portfolio", "Portfolio"], ["reserve", "Reserve"], ["how", "How it works"]] as const;
 
 function useRoute(): [string, string | undefined] {
   const read = () => location.hash.replace(/^#\/?/, "").split("/");
@@ -60,6 +62,12 @@ function App() {
       {error && <p class="alert" role="alert">The server is not answering, so prices may be old. Trying again.</p>}
       {!state || !market ? (
         <main class="page"><p class="empty">{error ? "Waiting for the server." : "Loading markets."}</p></main>
+      ) : page === "bet" && param ? (
+        <BetPage key={param} id={param} state={state} account={account} />
+      ) : page === "challenge" && param ? (
+        <ChallengePage key={param} id={Number(param)} state={state} account={account} connect={() => setChoosing(true)} />
+      ) : page === "challenges" ? (
+        <Challenges state={state} account={account} connect={() => setChoosing(true)} />
       ) : page === "portfolio" ? (
         <Portfolio account={account} options={mine.data} state={state} connect={() => setChoosing(true)} />
       ) : page === "reserve" ? (
@@ -226,8 +234,9 @@ function Ticket(t: TicketProps) {
     if (!account.address) return t.connect();
     if (needsMoney) return void act(account.mint, "You now have $1,000 more of test money.");
     void act(async () => {
-      await account.buy(t.query, spend, (text) => setNote({ text }));
+      const id = await account.buy(t.query, spend, (text) => setNote({ text }));
       t.bought();
+      location.hash = `#/bet/${id}`;
     }, "Bought. It pays out by itself when it ends.");
   };
   const label = !account.address ? "Connect wallet" : needsMoney ? "Get $1,000 of test money" : `Buy ${market.symbol} ${t.up ? "up" : "down"} for ${usd(t.valid ? spend : 0)}`;
@@ -285,15 +294,16 @@ function OptionTable({ options, now, everyone, finished, empty }: { options: Opt
   const columns = everyone
     ? ["Market", "Direction", "Bought", "Started at", "Spent", "Result"]
     : finished ? ["Market", "Direction", "Started at", "Ended at", "Spent", "Got back", "Result"]
-      : ["Market", "Direction", "Started at", "Profit from", "Spent", "Worth now", "Top payout", "Ends in"];
+      : ["Market", "Direction", "Started at", "Profit from", "Spent", "Worth now", "Top payout", "Ends in", ""];
   const cells = (o: Option): ComponentChildren[] => {
     const result = o.closed ? <span class={o.payout! >= o.cost ? "up" : "down"}>{signed(o.payout! - o.cost)}</span> : null;
-    const ended = o.settlementPrice === null ? "Refunded" : price(o.settlementPrice, o.strike);
+    const ended = o.cashedOut ? "Cashed out" : o.settlementPrice === null ? "Refunded" : price(o.settlementPrice, o.strike);
     const left = o.expiry > now ? span(o.expiry - now) : "Paying out";
     const head = [<b>{o.market}</b>, <Side up={o.up} />];
     if (everyone) return [...head, o.openedAt ? `${span(now - o.openedAt)} ago` : "–", price(o.strike), usd(o.cost), result ?? `Ends in ${left}`];
     if (finished) return [...head, price(o.strike), ended, usd(o.cost), usd(o.payout!), result];
-    return [...head, price(o.strike), price(o.breakEven, o.strike), usd(o.cost), <span class={o.value! >= o.cost ? "up" : "down"}>{usd(o.value!)}</span>, usd(o.max), left];
+    return [...head, price(o.strike), price(o.breakEven, o.strike), usd(o.cost), <span class={o.value! >= o.cost ? "up" : "down"}>{usd(o.value!)}</span>, usd(o.max), left,
+      <a class="quiet watch" href={`#/bet/${o.id}`}>{o.cashOut === null ? "Watch live" : `Watch or cash out`}</a>];
   };
   return (
     <div class="table">
@@ -329,7 +339,7 @@ function Portfolio({ account, options, state, connect }: { account: Account; opt
       </div>
       <h2>Open</h2>
       <OptionTable options={options && open} now={state.now} empty="Nothing open right now." />
-      <p class="fine">"Worth now" is an estimate. Options run to the end and cannot be sold early yet.</p>
+      <p class="fine">"Worth now" is an estimate. Cashing out early pays 3% less than that, to cover the cost of closing it.</p>
       <h2>Finished</h2>
       <OptionTable options={options && done} now={state.now} finished empty="Options appear here once they end." />
     </main>
@@ -388,7 +398,8 @@ function HowItWorks({ state }: { state: State }) {
       <dl>
         <dt>Can I lose more than I spend?</dt><dd>No.</dd>
         <dt>If I pick the right direction, do I always make money?</dt><dd>No. The price has to end past your "profit from" price. A smaller move your way gives back only part of what you spent.</dd>
-        <dt>Can I sell early?</dt><dd>Not yet. Options run to the end.</dd>
+        <dt>Can I cash out early?</dt><dd>Yes, until {state.cashOutStop / 60} minutes before the end. You get what it is worth at that moment, less 3%.</dd>
+        <dt>What are challenges?</dt><dd>Bets between two people. You both put in the same amount, and whoever is right about the direction takes it all. The app's own money is not involved. If the price ends exactly where it started, you both get your money back.</dd>
         <dt>What does it cost?</dt><dd>The price includes a markup of 15% to 35%, which pays for running the protection. It is higher for stocks because they jump more.</dd>
         <dt>Where do final prices come from?</dt><dd>Chainlink, for {state.markets.filter((m) => !m.testFeed).map((m) => m.symbol).join(", ")}. {test.length > 0 && `On this test network, ${test.join(", ")} use prices this app copies from Nado.`}</dd>
         <dt>Is this real money?</dt><dd>No. It runs on a test network with fake money, and the contract has not been audited.</dd>

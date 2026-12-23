@@ -8,13 +8,20 @@ export interface Market {
 export interface State {
   now: number; chainId: number; rpcUrl: string; desk: `0x${string}`; usd: `0x${string}`; paused: boolean;
   days: number[]; minBudget: number; maxBudget: number; freeReserve: number; locked: number;
+  cashOutStop: number; challenges: { address: `0x${string}`; minStake: number; maxStake: number; feeBps: number; paused: boolean };
   totals: { sold: number; open: number; spent: number; paidOut: number };
   markets: Market[];
 }
 export interface Option {
-  id: number; buyer: string; market: string; up: boolean; strike: number; size: number; cost: number; max: number;
+  id: string; buyer: string; market: string; up: boolean; strike: number; size: number; cost: number; max: number;
   breakEven: number; capPrice: number; expiry: number; openedAt: number | null; closed: boolean;
   settlementPrice: number | null; payout: number | null; value: number | null;
+  cashedOut: boolean; cashOut: number | null;
+}
+export interface Challenge {
+  id: number; market: string; makerUp: boolean; status: "open" | "starting" | "live" | "won" | "refunded"; stake: number; pot: number;
+  maker: string; taker: string | null; opponent: string | null; winner: string | null;
+  duration: number; joinBy: number; acceptedAt: number | null; endsAt: number | null; startPrice: number | null; endPrice: number | null;
 }
 export interface Quote {
   quote: { isCall: boolean; strike: string; size: string; expiry: string; premium: string; maxPayout: string; [k: string]: unknown };

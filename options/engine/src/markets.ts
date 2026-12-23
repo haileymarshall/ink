@@ -11,6 +11,12 @@ export const MARKETS = {
   QQQ: { productId: 98, sizeIncrement: 0.002, deribit: null },
   NVDA: { productId: 112, sizeIncrement: 0.01, deribit: null },
   TSLA: { productId: 114, sizeIncrement: 0.005, deribit: null },
+  AAPL: { productId: 102, sizeIncrement: 0.005, deribit: null },
+  GOOGL: { productId: 106, sizeIncrement: 0.005, deribit: null },
+  META: { productId: 108, sizeIncrement: 0.002, deribit: null },
+  AMZN: { productId: 104, sizeIncrement: 0.005, deribit: null },
+  MSFT: { productId: 110, sizeIncrement: 0.005, deribit: null },
+  AMD: { productId: 126, sizeIncrement: 0.002, deribit: null },
 } as const;
 
 export type Market = keyof typeof MARKETS;

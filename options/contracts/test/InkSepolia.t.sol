@@ -37,7 +37,7 @@ contract InkSepoliaTest is Test {
         uint256 start = r.expiry - 1 hours;
         vm.warp(start);
         OptionsDesk desk = new OptionsDesk(
-            USD, address(this), vm.addr(KEY), OptionsDesk.Limits(1 hours, 8 days, 2_000, 10, 1_000e6, 10_000e6)
+            USD, address(this), vm.addr(KEY), OptionsDesk.Limits(1 hours, 8 days, 2_000, 10, 1_000e6, 10_000e6, 1_000e6)
         );
         desk.addMarket(feed, 25 hours);
         USD.mint(address(desk), 1_000e6);
