@@ -8,7 +8,7 @@ export const price = (n: number, like = n) => usd(n, priceDigits(like));
 export const percent = (n: number, digits = 2) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n * 100).toFixed(digits)}%`;
 export const signed = (n: number) => `${n > 0.004 ? "+" : n < -0.004 ? "−" : ""}${usd(Math.abs(n))}`;
 export const amount = (n: number) => n.toLocaleString("en-US", { maximumSignificantDigits: 4 });
-export const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
+export const short = (address: string) => `${address.slice(0, 6)}...${address.slice(-4)}`;
 
 export const date = (t: number) =>
   new Date(t * 1000).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });

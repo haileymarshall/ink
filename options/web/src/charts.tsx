@@ -3,9 +3,10 @@ import {
 } from "lightweight-charts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { usePoll, type Market } from "./api.ts";
+import { pressure, Stroke, thin, useSize, type Dab } from "./brush.tsx";
 import { price, priceDigits, signed, usd } from "./format.ts";
 
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const css = (name: string, from: Element = document.querySelector(".chart") ?? document.documentElement) => getComputedStyle(from).getPropertyValue(name).trim();
 
 export interface Level { price: number; label: string }
 type Candle = [number, number, number, number, number];
@@ -40,7 +41,7 @@ export function PriceChart({ market, levels }: { market: Market; levels: Level[]
     const priceFormat = { type: "custom" as const, formatter: (p: number) => price(p, spot).replace("$", ""), minMove: 10 ** -priceDigits(spot) };
     const s = candles
       ? c.addSeries(CandlestickSeries, { upColor: css("--up"), downColor: css("--down"), wickUpColor: css("--up"), wickDownColor: css("--down"), borderVisible: false, priceFormat })
-      : c.addSeries(AreaSeries, { lineColor: css("--text"), lineWidth: 2, topColor: "rgba(236,238,242,0.10)", bottomColor: "rgba(236,238,242,0)", priceFormat });
+      : c.addSeries(AreaSeries, { lineColor: css("--text"), lineWidth: 2, topColor: "rgba(20,13,11,0.10)", bottomColor: "rgba(20,13,11,0)", priceFormat });
     series.current = s;
     lines.current = [];
     shown.current = "";
@@ -99,6 +100,26 @@ export function PriceChart({ market, levels }: { market: Market; levels: Level[]
       <div class={`chart-box${stale ? " loading" : ""}`} ref={box} role="img" aria-label={`${market.name} price chart, now ${price(market.spot)}`} />
       {error && !data && <p class="chart-error">The chart could not load. It will try again shortly.</p>}
     </section>
+  );
+}
+
+/** The last few days as one stroke of the brush. */
+export function BrushChart({ market }: { market: Market }) {
+  const [box, { w, h }] = useSize<HTMLDivElement>({ w: 1200, h: 330 });
+  const { data } = usePoll<Candle[]>(`candles?market=${market.symbol}&interval=1h`, 60);
+  const closes = (data ?? []).slice(-73, -1).map((c, i): [number, number] => [i, c[4]]);
+  const line = thin([...closes, [closes.length, market.spot]], w < 600 ? 12 : 18);
+  const lo = Math.min(...line.map((p) => p[1]));
+  const hi = Math.max(...line.map((p) => p[1]));
+  const size = Math.min(20, Math.max(10, w / 62));
+  const edge = size * 1.8;
+  const dabs = line.map(([i, p], k): Dab => [
+    edge / 2 + (i / Math.max(1, closes.length)) * (w - edge), edge + (1 - (p - lo) / (hi - lo || 1)) * (h - 2 * edge), pressure(k, line.length),
+  ]);
+  return (
+    <div class="brush-chart" ref={box} role="img" aria-label={`${market.name} over the last three days, now ${price(market.spot)}`}>
+      {data && <Stroke id={market.symbol} dabs={dabs} width={w} height={h} size={size} drops={34} />}
+    </div>
   );
 }
 

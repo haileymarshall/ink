@@ -1,6 +1,8 @@
 import { useState } from "preact/hooks";
 import { usePoll, type Challenge, type State } from "./api.ts";
 import { WinCard } from "./card.tsx";
+import { BrushChart } from "./charts.tsx";
+import { Page } from "./ui.tsx";
 import { clock, price, short, span, usd } from "./format.ts";
 import { LiveChart, useNow } from "./live.tsx";
 import { explain, type Account } from "./wallet.ts";
@@ -37,9 +39,7 @@ export function Challenges({ state, account, connect }: { state: State; account:
   const open = data?.filter((c) => c.status === "open" && c.joinBy > state.now && (!c.opponent || same(c.opponent, account.address)) && !same(c.maker, account.address)) ?? [];
   const running = data?.filter((c) => (c.status === "live" || c.status === "starting") && !mine.includes(c)) ?? [];
   return (
-    <main class="page">
-      <h1>Challenges</h1>
-      <p class="lead">Bet against a friend or a stranger. You both put in the same amount, and whoever is right takes it all.</p>
+    <Page title="Challenges" lead="Bet against a friend or a stranger. You both put in the same amount, and whoever is right takes it all.">
       <div class="duel">
         <NewChallenge state={state} account={account} connect={connect} />
         <div>
@@ -49,11 +49,11 @@ export function Challenges({ state, account, connect }: { state: State; account:
           {running.length > 0 && <><h2>Happening now</h2><List items={running} state={state} me={account.address} empty="" /></>}
         </div>
       </div>
-    </main>
+    </Page>
   );
 }
 
-function List({ items, state, me, empty }: { items: Challenge[] | null; state: State; me: string | null; empty: string }) {
+export function List({ items, state, me, empty }: { items: Challenge[] | null; state: State; me: string | null; empty: string }) {
   if (!items) return <p class="empty">Loading.</p>;
   if (items.length === 0) return <p class="empty">{empty}</p>;
   return (
@@ -64,7 +64,7 @@ function List({ items, state, me, empty }: { items: Challenge[] | null; state: S
           open: `${usd(c.stake, 0)} each, runs for ${length(c.duration)}`,
           starting: "Locking in the starting price",
           live: `${usd(c.pot, 2)} pot, ends in ${span(c.endsAt! - state.now)}`,
-          won: same(c.winner, me) ? `You won ${usd(c.pot)}` : `${same(c.maker, me) || same(c.taker, me) ? "You lost" : "Won by"} ${same(c.maker, me) || same(c.taker, me) ? usd(c.stake) : short(c.winner!)}`,
+          won: same(c.winner, me) ? `You won ${usd(c.pot)}` : same(c.maker, me) || same(c.taker, me) ? `You lost ${usd(c.stake)}` : `Won by ${short(c.winner ?? "")}`,
           refunded: "Stakes returned",
         }[c.status];
         return (
@@ -108,7 +108,7 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
     });
   };
   return (
-    <form class="new-bet" onSubmit={submit}>
+    <form class="new-bet black" onSubmit={submit}>
       <h2>Start a bet</h2>
       <label class="field">Market
         <select id="c-market" value={symbol} onChange={(e) => setSymbol(e.currentTarget.value)}>
@@ -117,7 +117,7 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
       </label>
       <div class="sides" role="radiogroup" aria-label="Your side">
         {[true, false].map((v) => (
-          <label key={String(v)} class={v ? "up" : "down"}><input type="radio" name="c-side" checked={up === v} onChange={() => setUp(v)} /><span>{v ? "↑ Up" : "↓ Down"}</span></label>
+          <label key={String(v)} class={v ? "up" : "down"}><input type="radio" name="c-side" checked={up === v} onChange={() => setUp(v)} /><span>{v ? "Up" : "Down"}</span></label>
         ))}
       </div>
       <fieldset>
@@ -137,7 +137,7 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
       <label class="field">Friend's wallet, if it is just for them
         <input id="c-friend" type="text" placeholder="0x… or leave empty for anyone" autocomplete="off" spellcheck={false} value={friend} onInput={(e) => setFriend(e.currentTarget.value)} />
       </label>
-      <button class={`buy ${account.address && !poor ? word(up) : ""}`} type="submit" disabled={busy || (!!account.address && !poor && !!problem)}>
+      <button class="buy" type="submit" disabled={busy || (!!account.address && !poor && !!problem)}>
         {!account.address ? "Connect wallet" : poor ? "Get $1,000 of test money" : `Bet ${usd(amount || 0, amount % 1 ? 2 : 0)} it goes ${word(up)}`}
       </button>
       {problem ? <p class="hint">{problem}</p> : <p class="hint">Winner gets {usd(amount * 2 * (1 - feeBps / 10_000))}. The clock starts when someone joins. If nobody does within a day, you get your money back.</p>}
@@ -152,7 +152,7 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
   const { busy, run, line } = useAction();
   const [copied, setCopied] = useState(false);
   const c = data?.find((c) => c.id === id);
-  if (!c) return <main class="page"><p class="empty">{data ? "Looking for this bet. A new one can take a few seconds to show up." : "Loading."}</p></main>;
+  if (!c) return <main class="bet"><p class="empty">{data ? "Looking for this bet. A new one can take a few seconds to show up." : "Loading."}</p></main>;
 
   const market = state.markets.find((m) => m.symbol === c.market)!;
   const maker = same(c.maker, account.address);
@@ -160,7 +160,7 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
   const playing = maker || taker;
   const myUp = maker ? c.makerUp : !c.makerUp;
   const who = (a: string | null, up: boolean) => (
-    <div class={`corner ${word(up)}`}><span>{up ? "↑ Up" : "↓ Down"}</span><b>{same(a, account.address) ? "You" : a ? short(a) : "Nobody yet"}</b><small>{usd(c.stake)}</small></div>
+    <div class={`corner ${up ? "white" : "black"}`}><span>{up ? "Says up" : "Says down"}</span><b>{same(a, account.address) ? "You" : a ? short(a) : "Nobody yet"}</b><small>{usd(c.stake)}</small></div>
   );
   const corners = <div class="corners">{who(c.maker, c.makerUp)}<div class="pot"><span>Winner gets</span><b>{usd(c.pot)}</b></div>{who(c.taker, !c.makerUp)}</div>;
   const share = async () => {
@@ -175,9 +175,10 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
     const invited = !c.opponent || same(c.opponent, account.address);
     const poor = account.balance !== null && account.balance < c.stake;
     return (
-      <main class="page bet">
-        <h1>{market.name}: up or down in {length(c.duration)}?</h1>
+      <main class="bet">
+        <h1>{market.name}. Up or down in {length(c.duration)}?</h1>
         <p class="lead">{closed ? "Nobody joined in time. The stake is being returned." : maker ? "Send this link to whoever you want to bet against." : `Someone says ${word(c.makerUp)}. Do you say ${word(!c.makerUp)}?`}</p>
+        <BrushChart market={market} />
         {corners}
         {!closed && (maker ? (
           <div class="share">
@@ -186,7 +187,7 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
             <button class="quiet" type="button" disabled={busy} onClick={() => void run(async () => { await account.cancelChallenge(c.id); refresh(); }, "Cancelled. Your money is back.")}>Cancel the bet</button>
           </div>
         ) : !invited ? <p class="hint">This bet is for one particular person.</p> : (
-          <button class={`buy ${word(!c.makerUp)}`} type="button" disabled={busy} onClick={() => {
+          <button class="solid join" type="button" disabled={busy} onClick={() => {
             if (!account.address) return connect();
             if (poor) return void run(account.mint, "You now have $1,000 more of test money.");
             void run(async (step) => { await account.acceptChallenge(c.id, c.stake, step); refresh(); }, "You are in.");
@@ -202,16 +203,18 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
     const won = same(c.winner, account.address);
     const rose = (c.endPrice ?? 0) > (c.startPrice ?? 0);
     return (
-      <main class="page bet">
-        <h1>{c.status === "refunded" ? "Stakes returned" : `${market.name} went ${word(rose)}`}</h1>
+      <main class="bet over">
+        <div>
+        <h1>{c.status === "refunded" ? "Stakes returned" : `${market.name} went ${word(rose)}.`}</h1>
         <p class="lead">
           {c.status === "won" ? `From ${price(c.startPrice!)} to ${price(c.endPrice!, c.startPrice!)}. ${won ? "You won" : playing ? "You lost this one" : `${short(c.winner!)} won`}.`
             : !c.taker ? "Nobody joined, so the money went back." : c.endPrice ? "The price ended exactly where it started." : "There was no usable price, so everyone got their money back."}
         </p>
+        {!won && <a class="solid" href="#/challenges">Start another</a>}
+        </div>
         {won ? (
-          <WinCard win={{ profit: `+${usd(c.pot - c.stake)}`, headline: "Beat them to it.", bet: `${market.name} ${word(rose)}`, result: `${length(c.duration)}, one on one`, link: location.href }} />
+          <WinCard win={{ profit: `+${usd(c.pot - c.stake)}`, bet: `${market.name} ${word(rose)}`, result: `${length(c.duration)}, one on one`, link: location.href }} />
         ) : corners}
-        {!won && <a class="solid button" href="#/challenges">Start another</a>}
       </main>
     );
   }
@@ -221,10 +224,10 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
   const level = !c.startPrice || market.spot === c.startPrice;
   const winning = !level && rising === myUp;
   return (
-    <main class="page bet">
+    <main class="bet">
       <div class="bet-head">
         <div>
-          <h1>{playing ? `You say ${market.name} goes ${word(myUp)}` : `${market.name}: up or down?`}</h1>
+          <h1>{playing ? `${market.name} ${word(myUp)}.` : `${market.name}. Up or down?`}</h1>
           <p class="lead">{ended ? "Time is up. Getting the final price." : !c.startPrice ? "Locking in the starting price." : level ? "Dead level." : playing ? (winning ? "You are winning." : "You are behind.") : `${rising ? "Up" : "Down"} is winning.`}</p>
         </div>
         <div class="count"><span>{ended ? "Paying out" : "Ends in"}</span><b>{ended ? "…" : clock(c.endsAt! - now)}</b></div>

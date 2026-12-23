@@ -1,12 +1,16 @@
-import "@fontsource-variable/geist";
+import "@fontsource/shippori-mincho-b1/latin-800.css";
+import "@fontsource/zen-kaku-gothic-new/latin-400.css";
+import "@fontsource/zen-kaku-gothic-new/latin-700.css";
 import "./style.css";
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { usePoll, type Market, type Option, type Quote, type State } from "./api.ts";
-import { BetPage } from "./bet.tsx";
-import { ChallengePage, Challenges } from "./challenges.tsx";
-import { PayoffChart, PriceChart, Spark, type Payoff } from "./charts.tsx";
+import { usePoll, type Challenge, type Market, type Option, type Quote, type State } from "./api.ts";
+import { BetPage, CashOut, standing } from "./bet.tsx";
+import { ChallengePage, Challenges, List } from "./challenges.tsx";
+import { BrushChart, PayoffChart, PriceChart, type Payoff } from "./charts.tsx";
 import { amount, date, percent, price, short, signed, span, usd } from "./format.ts";
+import { Glide } from "./live.tsx";
+import { Page, Seal } from "./ui.tsx";
 import { explain, useAccount, type Account, type Wallet } from "./wallet.ts";
 
 const FAUCET = "https://inkonchain.com/faucet";
@@ -25,7 +29,7 @@ function useRoute(): [string, string | undefined] {
 }
 
 const Move = ({ value }: { value: number }) => <span class={value >= 0 ? "up" : "down"}>{percent(value)}</span>;
-const Side = ({ up }: { up: boolean }) => <span class={`side ${up ? "up" : "down"}`}>{up ? "↑ Up" : "↓ Down"}</span>;
+const Side = ({ up }: { up: boolean }) => <span class={`side ${up ? "up" : "down"}`}>{up ? "Up" : "Down"}</span>;
 
 function Tile({ label, value, note }: { label: string; value: ComponentChildren; note?: ComponentChildren }) {
   return <div class="tile"><span>{label}</span><b>{value}</b>{note && <small>{note}</small>}</div>;
@@ -40,13 +44,13 @@ function App() {
   const market = state?.markets.find((m) => m.symbol === param) ?? state?.markets[0];
 
   useEffect(() => {
-    document.title = page === "trade" && market ? `${market.symbol} ${price(market.spot)} · Ink Options` : "Ink Options";
+    document.title = page === "trade" && market ? `${market.symbol} ${price(market.spot)} · Ink` : "Ink";
   }, [page, market?.symbol, market?.spot]);
 
   return (
     <>
       <header>
-        <a class="brand" href="#/trade"><img src="/favicon.svg" alt="" width="26" height="26" />Ink Options</a>
+        <a class="brand" href="#/trade"><Seal size={40} class="filled" />Ink</a>
         <nav aria-label="Main">
           {PAGES.map(([id, label]) => <a key={id} href={`#/${id}`} aria-current={page === id ? "page" : undefined}>{label}</a>)}
         </nav>
@@ -61,7 +65,7 @@ function App() {
       </header>
       {error && <p class="alert" role="alert">The server is not answering, so prices may be old. Trying again.</p>}
       {!state || !market ? (
-        <main class="page"><p class="empty">{error ? "Waiting for the server." : "Loading markets."}</p></main>
+        <main class="bet"><p class="empty">{error ? "Waiting for the server." : "Loading markets."}</p></main>
       ) : page === "bet" && param ? (
         <BetPage key={param} id={param} state={state} account={account} />
       ) : page === "challenge" && param ? (
@@ -122,20 +126,17 @@ function WalletDialog({ account, close }: { account: Account; close: () => void 
 }
 
 function MarketList({ markets, current }: { markets: Market[]; current: string }) {
-  const groups = [...new Set(markets.map((m) => m.group))];
+  const strip = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const [box, chosen] = [strip.current!, strip.current!.querySelector<HTMLElement>("[aria-current]")];
+    if (chosen) box.scrollLeft = chosen.offsetLeft - box.offsetLeft - (box.clientWidth - chosen.offsetWidth) / 2;
+  }, [current]);
   return (
-    <nav class="markets" aria-label="Markets">
-      {groups.map((g) => (
-        <section key={g}>
-          <h2>{g}</h2>
-          {markets.filter((m) => m.group === g).map((m) => (
-            <a key={m.symbol} href={`#/trade/${m.symbol}`} aria-current={m.symbol === current ? "true" : undefined}>
-              <span><b>{m.symbol}</b><small>{m.name}</small></span>
-              <Spark points={m.spark} up={m.change >= 0} />
-              <span class="right"><b>{price(m.spot)}</b><small><Move value={m.change} /></small></span>
-            </a>
-          ))}
-        </section>
+    <nav class="markets" aria-label="Markets" ref={strip}>
+      {markets.map((m) => (
+        <a key={m.symbol} href={`#/trade/${m.symbol}`} aria-current={m.symbol === current ? "true" : undefined}>
+          <b>{m.name}</b><small>{price(m.spot)} <Move value={m.change} /></small>
+        </a>
       ))}
     </nav>
   );
@@ -167,38 +168,88 @@ function Trade({ state, market, account, mine, bought, connect }: TradeProps) {
     [option?.breakEven, option?.capPrice],
   );
   const open = mine?.filter((o) => !o.closed) ?? null;
+  const bet = open?.find((o) => o.market === market.symbol) ?? open?.[0];
 
   return (
     <main class="trade">
       <MarketList markets={state.markets} current={market.symbol} />
-      <div class="centre">
-        <section class="market-head">
-          <h1>{market.name} <small>{market.symbol}</small></h1>
-          <p class="big">{price(market.spot)}</p>
-          <dl>
-            <div><dt>24 hours</dt><dd><Move value={market.change} /></dd></div>
-            <div><dt>High</dt><dd>{price(market.high, market.spot)}</dd></div>
-            <div><dt>Low</dt><dd>{price(market.low, market.spot)}</dd></div>
-            <div><dt>Usual daily move</dt><dd>±{(market.vol / Math.sqrt(365) * 100).toFixed(1)}%</dd></div>
-          </dl>
+      <section class="hero">
+        <h1>One stroke.<br />Up or down.</h1>
+        <div class="now">
+          <b>{market.name}</b>
+          <strong>{price(market.spot)}</strong>
+          <b>{percent(market.change)} today</b>
+        </div>
+      </section>
+      <BrushChart market={market} />
+      <div class="panels">
+        <Ticket {...{ state, market, account, connect, up, setUp, days, setDays, budget, setBudget, valid, query, q, option, bought }} error={quote.error} />
+        <section class="panel white">
+          {bet ? <YourBet key={bet.id} option={bet} state={state} account={account} done={bought} /> : (
+            <>
+              <h2>What you could make</h2>
+              {option && q ? <PayoffChart option={option} spot={q.spot} symbol={market.name} /> : <p class="hint">Pick a side to see it.</p>}
+              <p class="hint">Slide along the line to try a final price.</p>
+              <Seal size={64} class="stamp low" />
+            </>
+          )}
         </section>
+        <OpenChallenges state={state} account={account} />
+      </div>
+      <div class="paper">
         <PriceChart market={market} levels={levels} />
         <section class="activity">
           <div class="tabs" role="group" aria-label="Show">
-            <button type="button" aria-pressed={tab === "mine"} onClick={() => setTab("mine")}>Your open options{open?.length ? ` (${open.length})` : ""}</button>
-            <button type="button" aria-pressed={tab === "all"} onClick={() => setTab("all")}>Everyone's trades</button>
+            <button type="button" aria-pressed={tab === "mine"} onClick={() => setTab("mine")}>Your open bets{open?.length ? ` (${open.length})` : ""}</button>
+            <button type="button" aria-pressed={tab === "all"} onClick={() => setTab("all")}>Everyone's bets</button>
           </div>
           {tab === "all" ? (
-            <OptionTable options={trades.data} now={state.now} everyone empty="No options have been sold yet." />
+            <OptionTable options={trades.data} now={state.now} everyone empty="No bets yet. Make the first one." />
           ) : account.address ? (
-            <OptionTable options={open} now={state.now} empty="You have no open options. Buy one and it will show up here." />
+            <OptionTable options={open} now={state.now} empty="You have no open bets. Make one and it will show up here." />
           ) : (
-            <p class="empty">Connect a wallet to see your options.</p>
+            <p class="empty">Connect a wallet to see your bets.</p>
           )}
         </section>
       </div>
-      <Ticket {...{ state, market, account, connect, up, setUp, days, setDays, budget, setBudget, valid, query, q, option, bought }} error={quote.error} />
     </main>
+  );
+}
+
+function YourBet({ option: o, state, account, done }: { option: Option; state: State; account: Account; done: () => void }) {
+  const market = state.markets.find((m) => m.symbol === o.market)!;
+  const ended = o.expiry <= state.now;
+  return (
+    <>
+      <h2 class="plain">Your bet: {market.name} {o.up ? "up" : "down"}, {usd(o.cost, 0)}</h2>
+      <b class="big-number"><Glide value={o.value!} format={usd} /></b>
+      <p>{standing(o, market.spot, ended)}{!ended && ` Ends in ${span(o.expiry - state.now)}.`}</p>
+      <a href={`#/bet/${o.id}`}>Watch it live</a>
+      <PayoffChart option={o} spot={market.spot} symbol={market.name} />
+      <CashOut option={o} account={account} done={done} />
+      <Seal size={64} class="stamp" />
+    </>
+  );
+}
+
+/** Says "protected" only when the position held is close to the one wanted. */
+function Protection({ market: m }: { market: Market }) {
+  if (!m.sold && !m.position) return <>Nothing sold</>;
+  if (m.hedgeError) return <span class="down">⚠ {m.hedgeError}</span>;
+  if (m.sold && !m.position) return <span class="down">Not protected yet</span>;
+  return <>{Math.abs(m.target - m.position) <= 0.25 * Math.abs(m.target) ? "✓ Protected" : "Partly protected"}</>;
+}
+
+function OpenChallenges({ state, account }: { state: State; account: Account }) {
+  const { data } = usePoll<Challenge[]>("challenges", 5);
+  const me = account.address?.toLowerCase();
+  const open = data?.filter((c) => c.status === "open" && c.joinBy > state.now && c.maker.toLowerCase() !== me && (!c.opponent || c.opponent.toLowerCase() === me)) ?? null;
+  return (
+    <section class="panel wash">
+      <h2>Open challenges</h2>
+      <List items={open && open.slice(0, 3)} state={state} me={account.address} empty="Nobody is waiting right now." />
+      <a class="quiet" href="#/challenges">Challenge someone</a>
+    </section>
   );
 }
 
@@ -239,15 +290,15 @@ function Ticket(t: TicketProps) {
       location.hash = `#/bet/${id}`;
     }, "Bought. It pays out by itself when it ends.");
   };
-  const label = !account.address ? "Connect wallet" : needsMoney ? "Get $1,000 of test money" : `Buy ${market.symbol} ${t.up ? "up" : "down"} for ${usd(t.valid ? spend : 0)}`;
+  const label = !account.address ? "Connect wallet" : needsMoney ? "Get $1,000 of test money" : `Make your mark for ${usd(t.valid ? spend : 0, spend % 1 ? 2 : 0)}`;
 
   return (
-    <form class="ticket" onSubmit={submit}>
+    <form class="ticket panel black" onSubmit={submit}>
       <div class="sides" role="radiogroup" aria-label="Direction">
         {[true, false].map((v) => (
           <label key={String(v)} class={v ? "up" : "down"}>
             <input type="radio" name="side" value={v ? "up" : "down"} checked={t.up === v} onChange={() => t.setUp(v)} />
-            <span>{v ? "↑ Up" : "↓ Down"}</span>
+            <span>{v ? "Up" : "Down"}</span>
           </label>
         ))}
       </div>
@@ -270,7 +321,6 @@ function Ticket(t: TicketProps) {
       </fieldset>
       {option && q ? (
         <>
-          <PayoffChart option={option} spot={q.spot} symbol={market.symbol} />
           <dl class="summary">
             <div><dt>You profit {t.up ? "above" : "below"}</dt><dd>{price(option.breakEven, option.strike)}</dd></div>
             <div><dt>Most you can get back</dt><dd>{usd(option.max)}</dd></div>
@@ -282,7 +332,7 @@ function Ticket(t: TicketProps) {
         <p class="placeholder">{!t.valid ? `Enter an amount between $${state.minBudget} and $${state.maxBudget}.` : refused ?? "Getting a price."}</p>
       )}
       {account.address && noGas && <p class="hint">You need a little test ETH for network fees. <a href={FAUCET} target="_blank" rel="noopener">Get some free</a>.</p>}
-      <button class={`buy ${account.address && !needsMoney ? (t.up ? "up" : "down") : ""}`} type="submit" disabled={busy || (!!account.address && !needsMoney && (!option || !!refused))}>{label}</button>
+      <button class="buy" type="submit" disabled={busy || (!!account.address && !needsMoney && (!option || !!refused))}>{label}</button>
       <p class={`note${note?.bad ? " bad" : ""}`} role="status">{note?.text}</p>
     </form>
   );
@@ -318,10 +368,9 @@ function OptionTable({ options, now, everyone, finished, empty }: { options: Opt
 function Portfolio({ account, options, state, connect }: { account: Account; options: Option[] | null; state: State; connect: () => void }) {
   if (!account.address) {
     return (
-      <main class="page">
-        <h1>Portfolio</h1>
+      <Page title="Portfolio">
         <div class="blank"><p>Connect a wallet to see what you own and how your options did.</p><button class="solid" type="button" onClick={connect}>Connect wallet</button></div>
-      </main>
+      </Page>
     );
   }
   const open = options?.filter((o) => !o.closed) ?? [];
@@ -330,8 +379,7 @@ function Portfolio({ account, options, state, connect }: { account: Account; opt
   const worth = sum(open, (o) => o.value!);
   const result = sum(done, (o) => o.payout! - o.cost);
   return (
-    <main class="page">
-      <h1>Portfolio</h1>
+    <Page title="Portfolio">
       <div class="tiles">
         <Tile label="Test dollars" value={account.balance === null ? "–" : usd(account.balance)} />
         <Tile label="Open options are worth" value={usd(worth)} note={open.length ? `You spent ${usd(sum(open, (o) => o.cost))}` : "None open"} />
@@ -342,7 +390,7 @@ function Portfolio({ account, options, state, connect }: { account: Account; opt
       <p class="fine">"Worth now" is an estimate. Cashing out early pays 3% less than that, to cover the cost of closing it.</p>
       <h2>Finished</h2>
       <OptionTable options={options && done} now={state.now} finished empty="Options appear here once they end." />
-    </main>
+    </Page>
   );
 }
 
@@ -350,9 +398,7 @@ function Reserve({ state }: { state: State }) {
   const total = state.freeReserve + state.locked;
   const used = total ? state.locked / total : 0;
   return (
-    <main class="page">
-      <h1>Reserve</h1>
-      <p class="lead">This is the money that pays winners. When an option is sold, its top payout is set aside here and nobody can withdraw it until the option ends.</p>
+    <Page title="Reserve" lead="This is the money that pays winners. When someone bets, their top payout is set aside here and nobody can withdraw it until the bet ends.">
       <div class="tiles">
         <Tile label="Total in the contract" value={usd(total, 0)} />
         <Tile label="Set aside for open options" value={usd(state.locked, 0)} note={`${(used * 100).toFixed(1)}% of the total`} />
@@ -361,7 +407,7 @@ function Reserve({ state }: { state: State }) {
       </div>
       <div class="meter" role="img" aria-label={`${(used * 100).toFixed(1)}% of the reserve is set aside`}><i style={{ width: `${used * 100}%` }} /></div>
       <h2>Protection on Nado</h2>
-      <p class="lead">For each market, the app aims to hold a position on the Nado exchange that gains when buyers win. Small gaps are normal: it only trades when the gap is worth the fee. If Nado refuses a trade, buyers are still paid from the money set aside.</p>
+      <p class="fine">For each market, the app aims to hold a position on the Nado exchange that gains when buyers win. Small gaps are normal: it only trades when the gap is worth the fee. If Nado refuses a trade, buyers are still paid from the money set aside.</p>
       <div class="table">
         <table>
           <thead><tr>{["Market", "Options cover", "Position wanted", "Position held", "Status"].map((c) => <th key={c}>{c}</th>)}</tr></thead>
@@ -372,22 +418,21 @@ function Reserve({ state }: { state: State }) {
                 <td data-label="Options cover">{m.sold ? usd(m.sold, 0) : "–"}</td>
                 <td data-label="Position wanted">{m.sold ? amount(m.target) : "–"}</td>
                 <td data-label="Position held">{m.position ? amount(m.position) : "–"}</td>
-                <td data-label="Status">{!m.sold && !m.position ? "Nothing sold" : m.hedgeError ? <span class="down">⚠ {m.hedgeError}</span> : "✓ Protected"}</td>
+                <td data-label="Status"><Protection market={m} /></td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       <p class="fine">Contract: <a href={EXPLORER + state.desk} target="_blank" rel="noopener">{short(state.desk)}</a></p>
-    </main>
+    </Page>
   );
 }
 
 function HowItWorks({ state }: { state: State }) {
   const test = state.markets.filter((m) => m.testFeed).map((m) => m.symbol);
   return (
-    <main class="page prose">
-      <h1>How it works</h1>
+    <Page title="How it works" class="prose">
       <ol>
         <li><h2>You pick a direction</h2><p>Choose a market, say whether its price will go up or down, and pick when it ends: in {state.days.slice(0, -1).join(", ")} or {state.days.at(-1)} days.</p></li>
         <li><h2>You choose what to spend</h2><p>That amount is the most you can lose. You see the price you need and what you could get back before you buy.</p></li>
@@ -404,7 +449,7 @@ function HowItWorks({ state }: { state: State }) {
         <dt>Where do final prices come from?</dt><dd>Chainlink, for {state.markets.filter((m) => !m.testFeed).map((m) => m.symbol).join(", ")}. {test.length > 0 && `On this test network, ${test.join(", ")} use prices this app copies from Nado.`}</dd>
         <dt>Is this real money?</dt><dd>No. It runs on a test network with fake money, and the contract has not been audited.</dd>
       </dl>
-    </main>
+    </Page>
   );
 }
 

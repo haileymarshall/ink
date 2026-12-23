@@ -134,7 +134,7 @@ try {
   await connect(a);
   await a.getByRole("button", { name: "$50", exact: true }).click();
   await a.getByRole("button", { name: /Get \$1,000/ }).click();
-  await a.getByRole("button", { name: /Buy BTC up for \$50/ }).click({ timeout: 30_000 });
+  await a.getByRole("button", { name: /Make your mark for \$50/ }).click({ timeout: 30_000 });
   await a.waitForURL(/#\/bet\/0$/, { timeout: 30_000 });
   await a.locator(".take").waitFor({ timeout: 30_000 });
   await new Promise((r) => setTimeout(r, 3000));
@@ -154,7 +154,7 @@ try {
   await a.locator(".ticket .choices span", { hasText: "1 day" }).click();
   await a.locator(".summary").waitFor({ timeout: 30_000 });
   await shot(a, "3-trade");
-  await a.getByRole("button", { name: /Buy AAPL up/ }).click({ timeout: 30_000 });
+  await a.getByRole("button", { name: /Make your mark/ }).click({ timeout: 30_000 });
   await a.waitForURL(/#\/bet\/1$/, { timeout: 30_000 });
   step("bought Apple, one of the new stocks");
 
@@ -174,7 +174,7 @@ try {
   await b.getByRole("button", { name: /Get \$1,000/ }).click();
   await b.getByRole("button", { name: /Bet \$20.00 it goes down/ }).click({ timeout: 30_000 });
   const live = await until("starting price", async () => { const c = (await get("challenges"))[0]; return c.status === "live" && c; });
-  await b.locator(".live-chart svg").waitFor({ timeout: 30_000 });
+  await b.locator(".live-chart .tip").waitFor({ timeout: 30_000 });
   await new Promise((r) => setTimeout(r, 4000));
   await Promise.all([shot(a, "5-duel"), shot(b, "5-duel-phone")]);
   step(`second person joined from the link on a phone, bet started at $${live.startPrice}`);

@@ -1,34 +1,54 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { paint, splatter, type Dab } from "./brush.tsx";
+import { SEAL } from "./seal.ts";
 
-export interface Win { profit: string; headline: string; bet: string; result: string; link: string }
+export interface Win { profit: string; bet: string; result: string; link: string }
 
 const W = 1080;
 const H = 1350;
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const [RED, INK, WHITE] = ["#e5391f", "#140d0b", "#ffffff"];
+const SERIF = '"Shippori Mincho B1", serif';
+const SANS = '"Zen Kaku Gothic New", sans-serif';
 
 async function draw(canvas: HTMLCanvasElement, win: Win) {
-  await document.fonts.ready;
+  await Promise.all([document.fonts.load(`800 100px ${SERIF}`), document.fonts.load(`700 40px ${SANS}`)]).catch(() => {});
   const g = canvas.getContext("2d")!;
-  const font = css("--font");
-  g.fillStyle = css("--bg");
+  g.fillStyle = RED;
   g.fillRect(0, 0, W, H);
-  g.fillStyle = css("--text");
-  g.font = `650 52px ${font}`;
-  g.fillText("Ink Options", 80, 132);
-  g.fillStyle = css("--dim");
-  g.font = `400 52px ${font}`;
-  g.fillText(win.headline, 80, 620);
-  g.fillStyle = css("--up-text");
-  let size = 220;
-  do g.font = `650 ${size}px ${font}`; while (g.measureText(win.profit).width > W - 160 && (size -= 8) > 60);
-  g.fillText(win.profit, 74, 620 + size);
-  g.fillStyle = css("--line");
-  g.fillRect(80, 1160, W - 160, 2);
-  g.fillStyle = css("--text");
-  g.font = `400 42px ${font}`;
-  g.fillText(win.bet, 80, 1240);
+
+  const [cx, cy, radius] = [W / 2, 500, 300];
+  const ring = Array.from({ length: 421 }, (_, i): Dab => {
+    const t = i / 420;
+    const a = 2.2 + t * 5.75;
+    const r = radius + Math.sin(t * 5) * 12 - t * 22;
+    return [cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.97, 0.55 + 0.6 * Math.sin(Math.min(1, t * 1.15) * 2.6)];
+  });
+  paint(g, ring, 50, INK, 0.72, 220);
+  splatter(g, ring, 44, INK, 46);
+
+  g.save();
+  g.translate(cx, cy);
+  g.rotate(-0.12);
+  g.fillStyle = WHITE;
+  g.beginPath();
+  g.roundRect(-126, -126, 252, 252, 24);
+  g.fill();
+  g.scale(2.5, 2.5);
+  g.translate(-50, -50);
+  g.fillStyle = RED;
+  g.fill(new Path2D(SEAL));
+  g.restore();
+
+  g.fillStyle = INK;
+  g.font = `800 60px ${SERIF}`;
+  g.fillText("Ink", 76, 124);
+  let size = 190;
+  do g.font = `800 ${size}px ${SERIF}`; while (g.measureText(win.profit).width > W - 152 && (size -= 6) > 60);
+  g.fillText(win.profit, 70, 1130);
+  g.font = `700 40px ${SANS}`;
+  g.fillText(win.bet, 76, 1270);
   g.textAlign = "right";
-  g.fillText(win.result, W - 80, 1240);
+  g.fillText(win.result, W - 76, 1270);
   g.textAlign = "left";
 }
 
@@ -41,15 +61,15 @@ export function WinCard({ win }: { win: Win }) {
     if (!blob) return setNote("The picture could not be saved. Try again.");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "ink-options-win.png";
+    a.download = "ink-win.png";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     setNote("Saved. Add the picture to your post.");
   }, "image/png");
-  const post = `https://x.com/intent/post?${new URLSearchParams({ text: `${win.headline} ${win.profit} on ${win.bet} with Ink Options.`, url: win.link })}`;
+  const post = `https://x.com/intent/post?${new URLSearchParams({ text: `${win.profit} on ${win.bet}. One stroke.`, url: win.link })}`;
   return (
     <section class="win-card">
-      <canvas ref={canvas} width={W} height={H} role="img" aria-label={`Win card. ${win.headline} ${win.profit}. ${win.bet}. ${win.result}.`} />
+      <canvas ref={canvas} width={W} height={H} role="img" aria-label={`Win card. ${win.profit}. ${win.bet}. ${win.result}.`} />
       <div class="win-actions">
         <button class="solid" type="button" onClick={save}>Save the picture</button>
         <a class="quiet" href={post} target="_blank" rel="noopener">Post on X</a>
