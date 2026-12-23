@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "preact/hooks";
-import { at, noise } from "./brush.tsx";
+import { noise } from "./brush.tsx";
 
 /** [x, y] in pixels, from left to right. */
 export type Peak = [number, number];
@@ -22,29 +22,18 @@ const step = (a: number, b: number, v: number) => {
   return t * t * (3 - 2 * t);
 };
 
-interface Wash { top: Float32Array; strength: number; reach: number; rock: number; from: number; to: number; soft: number }
+interface Wash { top: Float32Array; strength: number; reach: number; from: number; to: number; soft: number }
 
-/** Lays an ink wash under a ridge: dark along the edge, rocky below it, then thinning into mist. */
+/** Lays an ink wash under a ridge: darkest along the edge, then thinning into mist. */
 function wash(ink: Float32Array, w: number, h: number, o: Wash) {
-  const at = (x: number) => o.top[Math.min(w - 1, Math.max(0, x))];
   for (let x = Math.max(0, Math.floor(o.from)); x < Math.min(w, o.to); x++) {
     const side = (o.from > 2 ? step(o.from, o.from + 12, x) : 1) * (1 - step(o.to - o.soft, o.to, x));
-    // How the slope falls here, averaged so that strokes bend over a peak instead of breaking at it.
-    const slope = (at(x + 8) - at(x - 8)) / 16 + (at(x + 20) - at(x - 20)) / 40 + (at(x + 34) - at(x - 34)) / 68;
-    const lean = -0.7 * Math.tanh(slope * 0.9);
-    const reach = Math.min(o.reach * (0.7 + 0.6 * noise(x / 80, o.rock * 9 + 3)), Math.max(24, h - 4 - o.top[x]));
+    const reach = Math.min(o.reach * (0.7 + 0.6 * noise(x / 80, 3)), Math.max(24, h - 4 - o.top[x]));
     for (let y = Math.max(0, Math.floor(o.top[x])); y < h; y++) {
       const deep = y - o.top[x];
       const fade = 1 - step(0.05, 1, deep / reach);
       if (fade <= 0) break;
-      let v = fade * (0.42 + 0.5 * noise(x / 60 + 7, y / 34));
-      if (o.rock) {
-        // Strokes run down and away from the peaks, as in a painted cliff.
-        const along = x + deep * lean;
-        const grain = noise(along / 8, deep / 60 + 20) * 0.6 + noise(along / 2.6, deep / 26 + 60) * 0.4;
-        v = v * 0.8 + fade * fade * step(0.38, 0.8, grain) * 0.75;
-        v += 0.8 * (1 - step(0, 10 + 34 * noise(x / 19, 71), deep));
-      }
+      const v = fade * (0.6 + 0.2 * noise(x / 110 + 7, y / 60));
       const i = y * w + x;
       const a = Math.min(1, v) * o.strength * side * Math.min(1, deep + 0.4);
       ink[i] += (1 - ink[i]) * a;
@@ -85,7 +74,7 @@ export function Ridge({ id, peaks, behind = [], pale = 0, width, height, birds =
     const [red, green, blue] = color.match(/[\d.]+/g)!.map(Number);
     const ink = new Float32Array(w * h);
     behind.forEach((hill, i) => {
-      wash(ink, w, h, { top: heights(hill, w, 5, 200 + i * 31), strength: 0.17 + 0.13 * i, reach: h * (0.3 + 0.08 * i), rock: 0, from: 0, to: w, soft: 1 });
+      wash(ink, w, h, { top: heights(hill, w, 5, 200 + i * 31), strength: 0.17 + 0.13 * i, reach: h * (0.3 + 0.08 * i), from: 0, to: w, soft: 1 });
     });
     const [first, last] = [peaks[0][0], peaks[peaks.length - 1][0]];
     const top = heights(peaks, w, Math.min(5, h / 90), 5);
@@ -97,9 +86,9 @@ export function Ridge({ id, peaks, behind = [], pale = 0, width, height, birds =
       for (let y = Math.max(0, Math.floor(top[x])); y < h; y++) ink[y * w + x] *= 0.25;
       for (let d = 1; d < 26; d++) { const y = Math.floor(top[x]) - d; if (y >= 0 && y < h) ink[y * w + x] *= 0.45 + 0.55 * (d / 26); }
     }
-    wash(ink, w, h, { top, strength: 1, reach: Math.max(130, h * 0.62), rock: 1, from: first - 1, to: Math.min(w, last + 76), soft: Math.min(rest, 76) });
+    wash(ink, w, h, { top, strength: 0.52, reach: Math.max(130, h * 0.62), from: first - 1, to: Math.min(w, last + 76), soft: Math.min(rest, 76) });
 
-    const faint = (x: number) => 0.3 + 0.7 * step(pale - 14, pale + 2, x);
+    const faint = (x: number) => 0.4 + 0.6 * step(pale - 14, pale + 2, x);
     if (pale > 0) for (let x = 0; x < Math.min(w, pale + 2); x++) for (let y = 0; y < h; y++) ink[y * w + x] *= faint(x);
 
     const layer = document.createElement("canvas");
@@ -119,19 +108,20 @@ export function Ridge({ id, peaks, behind = [], pale = 0, width, height, birds =
     g.imageSmoothingQuality = "high";
     g.drawImage(layer, 0, 0, w, h);
 
-    // The ridge itself: a loaded brush, pressing harder on the climbs.
-    g.fillStyle = color;
-    const press = (x: number) => 1.3 + 2.6 * noise(x / 31, 88) + 1.2 * at(x >> 2, 5);
-    const edge = (from: number, to: number) => {
+    // Only a breath of ink along the edge, so that the price can still be followed. Fainter before a bet began.
+    g.strokeStyle = color;
+    g.lineWidth = 1.4;
+    g.lineJoin = "round";
+    const edge = (from: number, to: number, alpha: number) => {
+      g.globalAlpha = alpha;
       g.beginPath();
-      for (let x = Math.ceil(from); x <= to; x++) g.lineTo(x, top[Math.min(w - 1, x)] - press(x) * 0.55);
-      for (let x = Math.floor(to); x >= from; x--) g.lineTo(x, top[Math.min(w - 1, x)] + press(x));
-      g.fill();
+      for (let x = Math.ceil(from); x <= to; x++) g.lineTo(x, top[Math.min(w - 1, x)]);
+      g.stroke();
     };
-    g.globalAlpha = 0.3;
-    if (pale > first) edge(first, Math.min(pale, last));
+    if (pale > first) edge(first, Math.min(pale, last), 0.2);
+    edge(Math.max(first, pale), last, 0.45);
     g.globalAlpha = 1;
-    edge(Math.max(first, pale), last);
+    g.fillStyle = color;
 
     if (birds) {
       // Two of them, in the emptiest part of the sky.
