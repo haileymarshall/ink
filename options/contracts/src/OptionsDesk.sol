@@ -3,29 +3,29 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
-import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
-
-interface IPriceFeed {
-    function decimals() external view returns (uint8);
-    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80);
-    function getRoundData(uint80 roundId) external view returns (uint80, int256, uint256, uint256, uint80);
-}
+import {Payouts} from "./Payouts.sol";
+import {IPriceFeed, PriceRounds} from "./PriceRounds.sol";
 
 /// @title Sells cash-settled options with a capped payout, backed in full by its own reserve.
 /// @notice Prices are signed off-chain by `quoter`. The contract holds every quote to the limits
-/// below, so a leaked quoter key can lose at most `maxLockedPerMarket` in each market, plus
-/// `maxDailyBuyBackLoss` for each day until it is replaced or sales are paused.
+/// below. Whoever holds a leaked quoter key can take at most `maxDailyRisk` at once, and as much again
+/// for each day until the key is replaced or sales are paused, plus `maxDailyBuyBackLoss` in the same way
+/// from options sold before. The owner should be a separate key from the quoter.
 /// Prices use 8 decimals, option size 18 and dollars 6.
-contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
+contract OptionsDesk is EIP712, Payouts {
     using SafeERC20 for IERC20;
+    using PriceRounds for IPriceFeed;
 
     struct Market {
         IPriceFeed feed;
-        /// Oldest feed price accepted, in seconds. Fixed when the market is added.
+        /// Oldest feed price an option may be settled at, in seconds. Fixed when the market is added.
         uint32 maxPriceAge;
+        /// Oldest feed price at which options may be sold. Keep it just above how often the feed updates.
+        uint32 maxSaleAge;
+        /// For stocks: options may only end while the New York market is open.
+        bool marketHours;
         bool open;
     }
 
@@ -51,10 +51,12 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
 
     struct Option {
         address buyer;
-        uint32 marketId;
+        uint16 marketId;
         uint40 expiry;
         bool isCall;
         bool closed;
+        /// Feed phase when the option was sold. See PriceRounds.
+        uint16 phase;
         uint256 strike;
         uint256 size;
         uint256 premium;
@@ -70,21 +72,30 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         uint16 maxPayoutMultiple;
         uint256 maxPayoutPerOption;
         uint256 maxLockedPerMarket;
-        /// Most that early closes may pay out above what those options cost, per UTC day.
+        /// Most that options sold in a day may pay out above what they cost.
+        uint256 maxDailyRisk;
+        /// Most that early closes may pay out above what those options cost, per day.
         uint256 maxDailyBuyBackLoss;
+    }
+
+    /// An amount used up against a daily limit. It drains evenly, so there is no reset to wait for.
+    struct Meter {
+        uint208 used;
+        uint48 at;
     }
 
     bytes32 public constant QUOTE_TYPEHASH = keccak256(
         "Quote(address buyer,uint256 marketId,bool isCall,uint256 strike,uint256 size,uint256 expiry,uint256 premium,uint256 maxPayout,uint256 deadline,uint256 nonce)"
     );
     bytes32 public constant BUY_BACK_TYPEHASH = keccak256("BuyBack(uint256 id,uint256 amount,uint256 deadline)");
-    /// If no settlement price can be recorded for this long after expiry, premiums are refundable.
-    uint256 public constant REFUND_DELAY = 7 days;
+    /// Last resort for a feed that has stopped answering: premiums go back without any proof.
+    uint256 public constant LAST_RESORT = 30 days;
     uint256 private constant BPS = 10_000;
     /// strike decimals (8) + size decimals (18) - dollar decimals (6)
     uint256 private constant PAYOUT_SCALE = 1e20;
 
-    IERC20 public immutable usd;
+    /// Chainlink feed that says whether the network itself is up. Zero where there is none.
+    IPriceFeed public immutable sequencer;
     address public quoter;
     bool public paused;
     Limits public limits;
@@ -94,21 +105,22 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
     Market[] public markets;
     Option[] private _options;
     mapping(uint256 marketId => uint256) public lockedIn;
-    mapping(uint256 marketId => mapping(uint256 expiry => uint256)) public settlementPrice;
+    /// Final price of an option that ran to the end.
+    mapping(uint256 id => uint256) public settlementPrice;
     mapping(bytes32 digest => bool) public quoteUsed;
     /// What the buyer was paid for closing early. Zero for options that ran to the end.
     mapping(uint256 id => uint256) public cashedOut;
-    mapping(uint256 day => uint256) public buyBackLoss;
+    Meter private _risk;
+    Meter private _buyBackLoss;
 
-    event MarketAdded(uint256 indexed marketId, address feed, uint32 maxPriceAge);
+    event MarketAdded(uint256 indexed marketId, address feed, uint32 maxPriceAge, uint32 maxSaleAge, bool marketHours);
     event MarketOpenSet(uint256 indexed marketId, bool open);
     event QuoterSet(address quoter);
     event PausedSet(bool paused);
     event LimitsSet(Limits limits);
     event Withdrawn(address indexed to, uint256 amount);
     event Bought(uint256 indexed id, address indexed buyer, uint256 indexed marketId, uint256 premium);
-    event PriceRecorded(uint256 indexed marketId, uint256 indexed expiry, uint256 price, uint80 roundId);
-    event Settled(uint256 indexed id, address indexed buyer, uint256 payout);
+    event Settled(uint256 indexed id, address indexed buyer, uint256 price, uint256 payout);
     event CashedOut(uint256 indexed id, address indexed buyer, uint256 amount);
     event Refunded(uint256 indexed id, address indexed buyer, uint256 premium);
 
@@ -121,21 +133,16 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
     error BadTerms();
     error OverLimit();
     error ReserveTooLow();
-    error StalePrice();
     error AlreadyExpired();
     error NotExpired();
-    error WrongRound();
-    error PriceNotRecorded();
-    error PriceAlreadyRecorded();
     error AlreadyClosed();
     error RefundNotReady();
-    error BadConfig();
 
-    constructor(IERC20 usd_, address owner_, address quoter_, Limits memory limits_)
+    constructor(IERC20 usd_, address owner_, address quoter_, IPriceFeed sequencer_, Limits memory limits_)
         EIP712("InkOptionsDesk", "1")
-        Ownable(owner_)
+        Payouts(usd_, owner_)
     {
-        usd = usd_;
+        sequencer = sequencer_;
         _setQuoter(quoter_);
         _setLimits(limits_);
     }
@@ -153,6 +160,7 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         _checkTerms(q);
 
         quoteUsed[digest] = true;
+        _use(_risk, q.maxPayout - q.premium, limits.maxDailyRisk);
         locked += q.maxPayout;
         lockedIn[q.marketId] += q.maxPayout;
         if (lockedIn[q.marketId] > limits.maxLockedPerMarket) revert OverLimit();
@@ -161,10 +169,11 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         _options.push(
             Option({
                 buyer: q.buyer,
-                marketId: uint32(q.marketId),
+                marketId: uint16(q.marketId),
                 expiry: uint40(q.expiry),
                 isCall: q.isCall,
                 closed: false,
+                phase: markets[q.marketId].feed.currentPhase(),
                 strike: q.strike,
                 size: q.size,
                 premium: q.premium,
@@ -174,7 +183,7 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         emit Bought(id, q.buyer, q.marketId, q.premium);
 
         usd.safeTransferFrom(q.buyer, address(this), q.premium);
-        if (usd.balanceOf(address(this)) < locked) revert ReserveTooLow();
+        if (usd.balanceOf(address(this)) < locked + owedTotal) revert ReserveTooLow();
     }
 
     function _checkTerms(Quote calldata q) private view {
@@ -185,7 +194,10 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         if (q.size > type(uint128).max || q.strike > type(uint96).max) revert BadTerms();
         if (q.maxPayout > l.maxPayoutPerOption || q.maxPayout > q.premium * l.maxPayoutMultiple) revert OverLimit();
 
-        uint256 spot = _latestPrice(markets[q.marketId]);
+        Market memory m = markets[q.marketId];
+        if (m.marketHours && !inMarketHours(q.expiry)) revert BadTerms();
+        sequencer.requireSequencerUp();
+        uint256 spot = _latestPrice(m);
         if (q.isCall) {
             if (q.strike * BPS < spot * (BPS - l.strikeToleranceBps)) revert BadTerms();
         } else {
@@ -195,7 +207,7 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
 
     function _latestPrice(Market memory m) private view returns (uint256) {
         (, int256 answer,, uint256 updatedAt,) = m.feed.latestRoundData();
-        if (answer <= 0 || updatedAt + m.maxPriceAge < block.timestamp) revert StalePrice();
+        if (answer <= 0 || updatedAt + m.maxSaleAge < block.timestamp) revert PriceRounds.StalePrice();
         return uint256(answer);
     }
 
@@ -212,56 +224,60 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         if (block.timestamp >= o.expiry) revert AlreadyExpired();
         if (b.amount == 0 || b.amount > o.maxPayout) revert BadTerms();
         if (!SignatureChecker.isValidSignatureNow(quoter, buyBackDigest(b), signature)) revert BadSignature();
+        sequencer.requireSequencerUp();
 
-        if (b.amount > o.premium) {
-            uint256 day = block.timestamp / 1 days;
-            buyBackLoss[day] += b.amount - o.premium;
-            if (buyBackLoss[day] > limits.maxDailyBuyBackLoss) revert OverLimit();
-        }
+        if (b.amount > o.premium) _use(_buyBackLoss, b.amount - o.premium, limits.maxDailyBuyBackLoss);
         cashedOut[b.id] = b.amount;
         _close(o);
         emit CashedOut(b.id, o.buyer, b.amount);
         usd.safeTransfer(o.buyer, b.amount);
     }
 
+    /// @dev Adds to a meter that drains by `limit` a day, and refuses to go over `limit`.
+    function _use(Meter storage m, uint256 amount, uint256 limit) private {
+        uint256 used = _used(m, limit) + amount;
+        if (used > limit) revert OverLimit();
+        (m.used, m.at) = (uint208(used), uint48(block.timestamp));
+    }
+
+    function _used(Meter storage m, uint256 limit) private view returns (uint256) {
+        uint256 drained = (limit * (block.timestamp - m.at)) / 1 days;
+        return m.used > drained ? m.used - drained : 0;
+    }
+
     // ------------------------------------------------------------ settlement
 
-    /// @notice Records the last feed price published at or before `expiry`. Anyone can call this.
-    /// @param roundId The feed round in force at expiry. The round after it must exist and be later.
-    function recordPrice(uint256 marketId, uint256 expiry, uint80 roundId) external {
-        if (block.timestamp <= expiry) revert NotExpired();
-        if (settlementPrice[marketId][expiry] != 0) revert PriceAlreadyRecorded();
-        Market memory m = markets[marketId];
-        (, int256 answer,, uint256 updatedAt,) = m.feed.getRoundData(roundId);
-        (,,, uint256 nextUpdatedAt,) = m.feed.getRoundData(roundId + 1);
-        if (updatedAt == 0 || updatedAt > expiry || nextUpdatedAt <= expiry) revert WrongRound();
-        if (answer <= 0 || updatedAt + m.maxPriceAge < expiry) revert StalePrice();
-        settlementPrice[marketId][expiry] = uint256(answer);
-        emit PriceRecorded(marketId, expiry, uint256(answer), roundId);
-    }
-
     /// @notice Pays an expired option to its buyer. Anyone can call this, and it cannot be paused.
-    function settle(uint256 id) external nonReentrant returns (uint256 payout) {
+    /// The price is the last one the feed published at or before expiry.
+    /// @param rounds The feed round in force at expiry. More than one only after a phase change.
+    function settle(uint256 id, uint80[] calldata rounds) external nonReentrant returns (uint256 payout) {
         Option storage o = _options[id];
         if (o.closed) revert AlreadyClosed();
-        uint256 price = settlementPrice[o.marketId][o.expiry];
-        if (price == 0) revert PriceNotRecorded();
+        if (block.timestamp <= o.expiry) revert NotExpired();
+        Market memory m = markets[o.marketId];
+        uint256 price = m.feed.priceAt(o.phase, o.expiry, m.maxPriceAge, rounds);
+        if (price == 0) revert PriceRounds.StalePrice();
+        settlementPrice[id] = price;
         payout = payoutAt(id, price);
         _close(o);
-        emit Settled(id, o.buyer, payout);
-        if (payout != 0) usd.safeTransfer(o.buyer, payout);
+        emit Settled(id, o.buyer, price, payout);
+        _pay(o.buyer, payout);
     }
 
-    /// @notice Returns the premium when the feed never gave a usable settlement price.
-    function refund(uint256 id) external nonReentrant {
+    /// @notice Returns the premium when the feed never gave a usable settlement price. An option that has
+    /// one can only be settled, however long nobody does so.
+    /// @param rounds Proof: the round in force at expiry for every phase from the option's own on.
+    function refund(uint256 id, uint80[] calldata rounds) external nonReentrant {
         Option storage o = _options[id];
         if (o.closed) revert AlreadyClosed();
-        if (block.timestamp <= o.expiry + REFUND_DELAY || settlementPrice[o.marketId][o.expiry] != 0) {
-            revert RefundNotReady();
+        if (block.timestamp <= o.expiry) revert RefundNotReady();
+        if (block.timestamp <= o.expiry + LAST_RESORT) {
+            Market memory m = markets[o.marketId];
+            if (!m.feed.noPriceAt(o.phase, o.expiry, m.maxPriceAge, rounds)) revert RefundNotReady();
         }
         _close(o);
         emit Refunded(id, o.buyer, o.premium);
-        usd.safeTransfer(o.buyer, o.premium);
+        _pay(o.buyer, o.premium);
     }
 
     function _close(Option storage o) private {
@@ -291,10 +307,23 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
         return markets.length;
     }
 
-    /// @notice Dollars not promised to any open option.
+    /// @notice Dollars not promised to any open option or waiting for anyone.
     function freeReserve() public view returns (uint256) {
         uint256 balance = usd.balanceOf(address(this));
-        return balance > locked ? balance - locked : 0;
+        uint256 promised = locked + owedTotal;
+        return balance > promised ? balance - promised : 0;
+    }
+
+    /// @notice How much of each daily limit is in use right now.
+    function dailyUse() external view returns (uint256 risk, uint256 buyBackLoss) {
+        return (_used(_risk, limits.maxDailyRisk), _used(_buyBackLoss, limits.maxDailyBuyBackLoss));
+    }
+
+    /// @notice Monday to Friday, 15:00 to 20:00 UTC: inside New York trading hours in summer and winter.
+    function inMarketHours(uint256 time) public pure returns (bool) {
+        uint256 day = (time / 1 days + 3) % 7; // 0 is Monday
+        uint256 second = time % 1 days;
+        return day < 5 && second >= 15 hours && second <= 20 hours;
     }
 
     function quoteDigest(Quote calldata q) public view returns (bytes32) {
@@ -314,11 +343,17 @@ contract OptionsDesk is EIP712, Ownable2Step, ReentrancyGuard {
     }
 
     /// @dev A market's feed can never be changed, so open options cannot be repriced by the owner.
-    function addMarket(IPriceFeed feed, uint32 maxPriceAge) external onlyOwner returns (uint256 marketId) {
-        if (feed.decimals() != 8 || maxPriceAge == 0) revert BadConfig();
+    function addMarket(IPriceFeed feed, uint32 maxPriceAge, uint32 maxSaleAge, bool marketHours)
+        external
+        onlyOwner
+        returns (uint256 marketId)
+    {
         marketId = markets.length;
-        markets.push(Market(feed, maxPriceAge, true));
-        emit MarketAdded(marketId, address(feed), maxPriceAge);
+        if (feed.decimals() != 8 || maxPriceAge == 0 || maxSaleAge == 0 || marketId > type(uint16).max) {
+            revert BadConfig();
+        }
+        markets.push(Market(feed, maxPriceAge, maxSaleAge, marketHours, true));
+        emit MarketAdded(marketId, address(feed), maxPriceAge, maxSaleAge, marketHours);
     }
 
     function setMarketOpen(uint256 marketId, bool open) external onlyOwner {

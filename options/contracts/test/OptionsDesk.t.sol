@@ -5,7 +5,9 @@ import {Test} from "forge-std/Test.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {OptionsDesk, IPriceFeed} from "../src/OptionsDesk.sol";
+import {OptionsDesk} from "../src/OptionsDesk.sol";
+import {Payouts} from "../src/Payouts.sol";
+import {IPriceFeed, PriceRounds} from "../src/PriceRounds.sol";
 
 contract TestDollar is ERC20("Test Dollar", "USD") {
     function decimals() public pure override returns (uint8) {
@@ -45,6 +47,11 @@ contract TestFeed is IPriceFeed {
     }
 }
 
+function one(uint80 round) pure returns (uint80[] memory rounds) {
+    rounds = new uint80[](1);
+    rounds[0] = round;
+}
+
 abstract contract Fixture is Test {
     uint256 constant QUOTER_KEY = 0xA11CE;
     int256 constant SPOT = 50_000e8;
@@ -61,9 +68,9 @@ abstract contract Fixture is Test {
         usd = new TestDollar();
         feed = new TestFeed();
         feed.push(SPOT, block.timestamp);
-        desk = new OptionsDesk(IERC20(address(usd)), owner, vm.addr(QUOTER_KEY), defaultLimits());
+        desk = new OptionsDesk(IERC20(address(usd)), owner, vm.addr(QUOTER_KEY), IPriceFeed(address(0)), defaultLimits());
         vm.prank(owner);
-        desk.addMarket(feed, 2 hours);
+        desk.addMarket(feed, 2 hours, 2 hours, false);
         usd.mint(address(desk), 10_000e6);
         usd.mint(buyer, 1_000_000e6);
         vm.prank(buyer);
@@ -78,6 +85,7 @@ abstract contract Fixture is Test {
             maxPayoutMultiple: 10,
             maxPayoutPerOption: 5_000e6,
             maxLockedPerMarket: 8_000e6,
+            maxDailyRisk: 20_000e6,
             maxDailyBuyBackLoss: 1_000e6
         });
     }
@@ -139,64 +147,55 @@ abstract contract Fixture is Test {
         desk.buy(q, sig);
     }
 
-    /// Publishes `price` as the last round before expiry, then a later round.
-    function expireAt(uint256 expiry, int256 price) internal {
+    /// Publishes `price` as the last round before expiry, then a later round, and settles.
+    function settleAt(uint256 id, int256 price) internal returns (uint256) {
+        uint256 expiry = desk.getOption(id).expiry;
         feed.push(price, expiry - 1);
         uint80 round = feed.last();
         feed.push(price * 2, expiry + 1);
         vm.warp(expiry + 2);
-        desk.recordPrice(0, expiry, round);
+        return desk.settle(id, one(round));
     }
 }
 
 contract OptionsDeskTest is Fixture {
     function test_winningCallPaysTheMove() public {
-        OptionsDesk.Quote memory q = quote(true);
-        uint256 id = buy(q);
+        uint256 id = buy(quote(true));
         assertEq(desk.locked(), 500e6);
-        expireAt(q.expiry, 53_000e8);
         uint256 before = usd.balanceOf(buyer);
-        assertEq(desk.settle(id), 210e6); // 0.07 * $3,000
+        assertEq(settleAt(id, 53_000e8), 210e6); // 0.07 * $3,000
         assertEq(usd.balanceOf(buyer) - before, 210e6);
+        assertEq(desk.settlementPrice(id), 53_000e8);
         assertEq(desk.locked(), 0);
         assertEq(desk.lockedIn(0), 0);
     }
 
     function test_winningPutPaysTheMove() public {
-        OptionsDesk.Quote memory q = quote(false);
-        uint256 id = buy(q);
-        expireAt(q.expiry, 47_000e8);
-        assertEq(desk.settle(id), 210e6);
+        assertEq(settleAt(buy(quote(false)), 47_000e8), 210e6);
     }
 
     function test_losingOptionPaysNothing() public {
-        OptionsDesk.Quote memory q = quote(true);
-        uint256 id = buy(q);
-        expireAt(q.expiry, 49_000e8);
-        assertEq(desk.settle(id), 0);
+        assertEq(settleAt(buy(quote(true)), 49_000e8), 0);
         assertEq(desk.freeReserve(), 10_100e6);
     }
 
     function test_payoutIsCapped() public {
-        OptionsDesk.Quote memory q = quote(true);
-        uint256 id = buy(q);
-        expireAt(q.expiry, 90_000e8);
-        assertEq(desk.settle(id), 500e6);
+        assertEq(settleAt(buy(quote(true)), 90_000e8), 500e6);
     }
 
     function test_cannotSettleTwice() public {
-        OptionsDesk.Quote memory q = quote(true);
-        uint256 id = buy(q);
-        expireAt(q.expiry, 53_000e8);
-        desk.settle(id);
+        uint256 id = buy(quote(true));
+        settleAt(id, 53_000e8);
         vm.expectRevert(OptionsDesk.AlreadyClosed.selector);
-        desk.settle(id);
+        desk.settle(id, one(2));
     }
 
     function test_cannotSettleEarly() public {
-        uint256 id = buy(quote(true));
-        vm.expectRevert(OptionsDesk.PriceNotRecorded.selector);
-        desk.settle(id);
+        OptionsDesk.Quote memory q = quote(true);
+        uint256 id = buy(q);
+        vm.warp(q.expiry);
+        vm.expectRevert(OptionsDesk.NotExpired.selector);
+        desk.settle(id, one(1));
     }
 
     function test_quoteChecks() public {
@@ -273,9 +272,9 @@ contract OptionsDeskTest is Fixture {
         assertEq(desk.locked(), 0);
         assertEq(desk.lockedIn(0), 0);
         expectCashOutRevert(offer(id, 180e6), OptionsDesk.AlreadyClosed.selector);
-        expireAt(q.expiry, 90_000e8);
+        vm.warp(q.expiry + 1);
         vm.expectRevert(OptionsDesk.AlreadyClosed.selector);
-        desk.settle(id);
+        desk.settle(id, one(1));
     }
 
     function test_cashOutChecks() public {
@@ -319,66 +318,78 @@ contract OptionsDeskTest is Fixture {
         expectCashOutRevert(offer(id, 101e6), OptionsDesk.OverLimit.selector);
         cashOut(id, 99e6); // closing at a loss to the buyer is always allowed
         id = buy(quote(true));
-        vm.warp(block.timestamp + 1 days);
-        cashOut(id, 101e6);
+        // The limit comes back evenly over a day, not all at once at midnight.
+        vm.warp(block.timestamp + 6 hours);
+        expectCashOutRevert(offer(id, 351e6), OptionsDesk.OverLimit.selector);
+        cashOut(id, 350e6);
     }
 
     function test_stalePriceBlocksBuying() public {
         vm.warp(block.timestamp + 2 hours + 1);
-        expectBuyRevert(quote(true), OptionsDesk.StalePrice.selector);
+        expectBuyRevert(quote(true), PriceRounds.StalePrice.selector);
     }
 
     function test_onlyTheRoundInForceAtExpiryCounts() public {
         OptionsDesk.Quote memory q = quote(true);
-        buy(q);
+        uint256 id = buy(q);
         feed.push(51_000e8, q.expiry - 100); // round 2
         feed.push(52_000e8, q.expiry); // round 3, exactly at expiry
-        vm.expectRevert(OptionsDesk.NotExpired.selector);
-        desk.recordPrice(0, q.expiry, 3);
         vm.warp(q.expiry + 10);
-        vm.expectRevert(OptionsDesk.WrongRound.selector); // no later round yet
-        desk.recordPrice(0, q.expiry, 3);
+        uint256 snap = vm.snapshotState();
+        assertEq(desk.settle(id, one(3)), 140e6); // no later round is needed, none can change the past
+        vm.revertToState(snap);
         feed.push(60_000e8, q.expiry + 5); // round 4
-        vm.expectRevert(OptionsDesk.WrongRound.selector); // too old
-        desk.recordPrice(0, q.expiry, 2);
-        vm.expectRevert(OptionsDesk.WrongRound.selector); // after expiry
-        desk.recordPrice(0, q.expiry, 4);
-        desk.recordPrice(0, q.expiry, 3);
-        assertEq(desk.settlementPrice(0, q.expiry), 52_000e8);
-        vm.expectRevert(OptionsDesk.PriceAlreadyRecorded.selector);
-        desk.recordPrice(0, q.expiry, 3);
+        vm.expectRevert(PriceRounds.WrongRound.selector); // too old
+        desk.settle(id, one(2));
+        vm.expectRevert(PriceRounds.WrongRound.selector); // after expiry
+        desk.settle(id, one(4));
+        vm.expectRevert(PriceRounds.WrongRound.selector);
+        desk.settle(id, new uint80[](0));
+        assertEq(desk.settle(id, one(3)), 140e6);
     }
 
     function test_refundWhenTheFeedDies() public {
         OptionsDesk.Quote memory q = quote(true);
         uint256 id = buy(q);
-        feed.push(60_000e8, q.expiry + 1);
-        vm.warp(q.expiry + 7 days);
-        vm.expectRevert(OptionsDesk.StalePrice.selector);
-        desk.recordPrice(0, q.expiry, 1);
         vm.expectRevert(OptionsDesk.RefundNotReady.selector);
-        desk.refund(id);
-        vm.warp(q.expiry + 7 days + 1);
+        desk.refund(id, one(1));
+        feed.push(60_000e8, q.expiry + 1);
+        vm.warp(q.expiry + 2);
+        vm.expectRevert(PriceRounds.StalePrice.selector);
+        desk.settle(id, one(1));
         uint256 before = usd.balanceOf(buyer);
-        desk.refund(id);
+        desk.refund(id, one(1));
         assertEq(usd.balanceOf(buyer) - before, 100e6);
         assertEq(desk.locked(), 0);
         vm.expectRevert(OptionsDesk.AlreadyClosed.selector);
-        desk.refund(id);
+        desk.refund(id, one(1));
     }
 
-    function test_noRefundOnceAPriceExists() public {
+    /// A stranger could once turn a forgotten $500 win into a $100 refund after a week.
+    function test_noRefundWhileAPriceExists() public {
         OptionsDesk.Quote memory q = quote(true);
         uint256 id = buy(q);
-        expireAt(q.expiry, 40_000e8);
+        feed.push(90_000e8, q.expiry - 1); // round 2
+        feed.push(90_000e8, q.expiry + 1);
         vm.warp(q.expiry + 30 days);
         vm.expectRevert(OptionsDesk.RefundNotReady.selector);
-        desk.refund(id);
+        desk.refund(id, one(2));
+        vm.expectRevert(PriceRounds.WrongRound.selector);
+        desk.refund(id, one(1));
+        assertEq(desk.settle(id, one(2)), 500e6);
+    }
+
+    function test_lastResortNeedsNoFeed() public {
+        OptionsDesk.Quote memory q = quote(true);
+        uint256 id = buy(q);
+        vm.mockCallRevert(address(feed), bytes(""), bytes("gone"));
+        vm.warp(q.expiry + 30 days + 1);
+        desk.refund(id, new uint80[](0));
+        assertEq(desk.locked(), 0);
     }
 
     function test_ownerCannotTouchLockedMoneyOrBlockPayouts() public {
-        OptionsDesk.Quote memory q = quote(true);
-        uint256 id = buy(q);
+        uint256 id = buy(quote(true));
         uint256 free = desk.freeReserve();
         vm.startPrank(owner);
         vm.expectRevert(OptionsDesk.ReserveTooLow.selector);
@@ -388,8 +399,7 @@ contract OptionsDeskTest is Fixture {
         desk.setMarketOpen(0, false);
         vm.stopPrank();
         expectBuyRevert(quote(true), OptionsDesk.BuyingPaused.selector);
-        expireAt(q.expiry, 90_000e8);
-        assertEq(desk.settle(id), 500e6);
+        assertEq(settleAt(id, 90_000e8), 500e6);
     }
 
     function test_onlyOwnerManages() public {
@@ -398,7 +408,7 @@ contract OptionsDeskTest is Fixture {
         vm.expectRevert(err);
         desk.withdraw(address(this), 1);
         vm.expectRevert(err);
-        desk.addMarket(feed, 1);
+        desk.addMarket(feed, 1, 1, false);
         vm.expectRevert(err);
         desk.setMarketOpen(0, false);
         vm.expectRevert(err);
@@ -407,10 +417,15 @@ contract OptionsDeskTest is Fixture {
         desk.setPaused(true);
         vm.expectRevert(err);
         desk.setLimits(l);
+        vm.expectRevert(err);
+        desk.renounceOwnership();
+        vm.prank(owner);
+        vm.expectRevert(Payouts.BadConfig.selector);
+        desk.renounceOwnership();
         feed.setDecimals(18);
         vm.prank(owner);
-        vm.expectRevert(OptionsDesk.BadConfig.selector);
-        desk.addMarket(feed, 1);
+        vm.expectRevert(Payouts.BadConfig.selector);
+        desk.addMarket(feed, 1, 1, false);
     }
 
     function testFuzz_payoutNeverExceedsCap(bool isCall, uint96 strike, uint128 size, uint96 price) public {
@@ -420,10 +435,9 @@ contract OptionsDeskTest is Fixture {
         q.strike = strike;
         q.size = size;
         uint256 id = buy(q);
-        expireAt(q.expiry, int256(uint256(price)));
         uint256 move = isCall ? (price > strike ? price - strike : 0) : (strike > price ? strike - price : 0);
         uint256 raw = (uint256(size) * move) / 1e20;
-        assertEq(desk.settle(id), raw < 500e6 ? raw : 500e6);
+        assertEq(settleAt(id, int256(uint256(price))), raw < 500e6 ? raw : 500e6);
     }
 }
 
@@ -439,7 +453,9 @@ contract Handler is Fixture {
         q.maxPayout = q.premium * bound(multiple, 1, 10);
         q.expiry = block.timestamp + bound(hoursOut, 1, 192) * 1 hours;
         feed.push(spot, block.timestamp);
-        (,,,, uint256 cap, uint256 marketCap,) = desk.limits();
+        (,,,, uint256 cap, uint256 marketCap, uint256 daily,) = desk.limits();
+        (uint256 risk,) = desk.dailyUse();
+        if (risk + q.maxPayout - q.premium > daily) return;
         if (q.maxPayout > cap || desk.lockedIn(0) + q.maxPayout > marketCap) return;
         if (desk.freeReserve() + q.premium < q.maxPayout) return;
         open.push(buy(q));
@@ -450,16 +466,12 @@ contract Handler is Fixture {
         pick = bound(pick, 0, open.length - 1);
         uint256 id = open[pick];
         uint256 expiry = desk.getOption(id).expiry;
-        if (desk.settlementPrice(0, expiry) == 0) {
-            if (expiry <= block.timestamp) {
-                if (block.timestamp <= expiry + 7 days) return;
-                desk.refund(id);
-                _drop(pick);
-                return;
-            }
-            expireAt(expiry, int256(bound(price, 1e8, 200_000e8)));
+        if (expiry <= block.timestamp) {
+            if (block.timestamp <= expiry + 30 days) return;
+            desk.refund(id, new uint80[](0));
+        } else {
+            settleAt(id, int256(bound(price, 1e8, 200_000e8)));
         }
-        desk.settle(id);
         _drop(pick);
     }
 
@@ -468,14 +480,15 @@ contract Handler is Fixture {
         pick = bound(pick, 0, open.length - 1);
         OptionsDesk.Option memory o = desk.getOption(open[pick]);
         if (block.timestamp >= o.expiry) return;
-        (,,,,,, uint256 cap) = desk.limits();
-        uint256 most = o.premium + cap - desk.buyBackLoss(block.timestamp / 1 days);
+        (,,,,,,, uint256 cap) = desk.limits();
+        (, uint256 loss) = desk.dailyUse();
+        uint256 most = o.premium + cap - loss;
         cashOut(open[pick], bound(amount, 1, most < o.maxPayout ? most : o.maxPayout));
         _drop(pick);
     }
 
     function wait_(uint256 secs) external {
-        vm.warp(block.timestamp + bound(secs, 1, 10 days));
+        vm.warp(block.timestamp + bound(secs, 1, 20 days));
     }
 
     function withdraw(uint256 amount) external {

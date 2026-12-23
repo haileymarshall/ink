@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {IPriceFeed} from "./OptionsDesk.sol";
+import {IPriceFeed} from "./PriceRounds.sol";
 
 /// @notice Test network only. A price feed its operator writes to, for markets that have no
 /// Chainlink feed there. Never use it with real money: whoever runs the hub decides who wins.

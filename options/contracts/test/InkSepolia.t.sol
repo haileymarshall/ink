@@ -3,7 +3,9 @@ pragma solidity 0.8.30;
 
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {OptionsDesk, IPriceFeed} from "../src/OptionsDesk.sol";
+import {OptionsDesk} from "../src/OptionsDesk.sol";
+import {IPriceFeed} from "../src/PriceRounds.sol";
+import {one} from "./OptionsDesk.t.sol";
 
 interface IMintable is IERC20 {
     function mint(address to, uint256 amount) external;
@@ -37,9 +39,10 @@ contract InkSepoliaTest is Test {
         uint256 start = r.expiry - 1 hours;
         vm.warp(start);
         OptionsDesk desk = new OptionsDesk(
-            USD, address(this), vm.addr(KEY), OptionsDesk.Limits(1 hours, 8 days, 2_000, 10, 1_000e6, 10_000e6, 1_000e6)
+            USD, address(this), vm.addr(KEY), IPriceFeed(address(0)),
+            OptionsDesk.Limits(1 hours, 8 days, 2_000, 10, 1_000e6, 10_000e6, 10_000e6, 1_000e6)
         );
-        desk.addMarket(feed, 25 hours);
+        desk.addMarket(feed, 25 hours, 25 hours, false);
         USD.mint(address(desk), 1_000e6);
         USD.mint(address(this), 10e6);
         USD.approve(address(desk), 10e6);
@@ -52,11 +55,10 @@ contract InkSepoliaTest is Test {
         );
 
         vm.warp(r.expiry + 2);
-        desk.recordPrice(0, r.expiry, r.previous);
-        assertEq(desk.settlementPrice(0, r.expiry), r.price);
         uint256 expected = (0.01e18 * (r.price - strike)) / 1e20;
         assertGt(expected, 0);
-        assertEq(desk.settle(id), expected);
+        assertEq(desk.settle(id, one(r.previous)), expected);
+        assertEq(desk.settlementPrice(id), r.price);
         assertEq(USD.balanceOf(address(this)) - held, expected);
     }
 

@@ -3,17 +3,18 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
-import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import {IPriceFeed} from "./OptionsDesk.sol";
+import {Payouts} from "./Payouts.sol";
+import {IPriceFeed, PriceRounds} from "./PriceRounds.sol";
 
 /// @title Up-or-down bets between two people. Both put in the same amount and the winner takes it all.
 /// @notice The contract only holds the two stakes. Nobody else's money is ever at risk.
-/// The starting price is the first one published after the bet is accepted, so neither side can
-/// know it in advance. The final price is the last one published at or before the end.
+/// The starting price is the first one published at least `START_MARGIN` after the bet is accepted, so
+/// neither side can know it in advance. The bet runs for its full length from there, and the final price
+/// is the last one published at or before the end.
 /// Prices use 8 decimals and dollars 6.
-contract Challenges is Ownable2Step, ReentrancyGuard {
+contract Challenges is Payouts {
     using SafeERC20 for IERC20;
+    using PriceRounds for IPriceFeed;
 
     enum Status {
         Open,
@@ -40,25 +41,32 @@ contract Challenges is Ownable2Step, ReentrancyGuard {
         address taker;
         uint40 joinBy;
         uint40 acceptedAt;
+        /// Feed phase when the bet was accepted. See PriceRounds.
+        uint16 phase;
         /// Only this address may accept. Zero means anyone.
         address opponent;
         uint96 stake;
         uint128 startPrice;
         uint128 endPrice;
         address winner;
+        /// When the starting price was published.
+        uint40 startedAt;
     }
 
-    uint256 public constant MIN_DURATION = 5 minutes;
+    uint256 public constant MIN_DURATION = 15 minutes;
     uint256 public constant MAX_DURATION = 8 days;
     uint256 public constant MAX_JOIN_WINDOW = 7 days;
-    /// A starting price published later than this after accepting does not count.
-    uint256 public constant START_WINDOW = 10 minutes;
-    /// If the needed price is still missing this long after the end, both sides get their money back.
-    uint256 public constant REFUND_DELAY = 1 days;
+    /// Published prices are some seconds old, so one published within this time of accepting does not count.
+    uint256 public constant START_MARGIN = 30 seconds;
+    /// If no price came this long after accepting, both sides can take their money back at once.
+    uint256 public constant START_WINDOW = 75 minutes;
+    /// Last resort for a feed that has stopped answering: stakes go back without any proof.
+    uint256 public constant LAST_RESORT = 30 days;
     uint256 public constant MAX_FEE_BPS = 500;
     uint256 private constant BPS = 10_000;
 
-    IERC20 public immutable usd;
+    /// Chainlink feed that says whether the network itself is up. Zero where there is none.
+    IPriceFeed public immutable sequencer;
     bool public paused;
     /// Share of the pot kept from the winner. Fixed for a bet when it is created.
     uint16 public feeBps;
@@ -88,13 +96,17 @@ contract Challenges is Ownable2Step, ReentrancyGuard {
     error NotInvited();
     error NotMaker();
     error NotExpired();
-    error WrongRound();
-    error StalePrice();
     error RefundNotReady();
-    error BadConfig();
 
-    constructor(IERC20 usd_, address owner_, uint96 minStake_, uint96 maxStake_, uint16 feeBps_) Ownable(owner_) {
-        usd = usd_;
+    constructor(
+        IERC20 usd_,
+        address owner_,
+        IPriceFeed sequencer_,
+        uint96 minStake_,
+        uint96 maxStake_,
+        uint16 feeBps_
+    ) Payouts(usd_, owner_) {
+        sequencer = sequencer_;
         _setTerms(minStake_, maxStake_, feeBps_);
     }
 
@@ -133,6 +145,8 @@ contract Challenges is Ownable2Step, ReentrancyGuard {
         if (block.timestamp > c.joinBy) revert JoinClosed();
         if (!markets[c.marketId].open) revert MarketClosed();
         if (msg.sender == c.maker || (c.opponent != address(0) && c.opponent != msg.sender)) revert NotInvited();
+        sequencer.requireSequencerUp();
+        c.phase = markets[c.marketId].feed.currentPhase();
         c.taker = msg.sender;
         c.acceptedAt = uint40(block.timestamp);
         c.status = Status.Accepted;
@@ -147,40 +161,35 @@ contract Challenges is Ownable2Step, ReentrancyGuard {
         if (msg.sender != c.maker && block.timestamp <= c.joinBy) revert NotMaker();
         c.status = Status.Refunded;
         emit Refunded(id);
-        usd.safeTransfer(c.maker, c.stake);
+        _pay(c.maker, c.stake);
     }
 
     // --------------------------------------------------------------- outcome
 
     /// @notice Records the starting price. Anyone can call this, and only one round is ever valid.
-    /// @param roundId The first feed round published after the bet was accepted.
+    /// @param roundId The first feed round published more than `START_MARGIN` after accepting.
     function start(uint256 id, uint80 roundId) external {
         Challenge storage c = _challenges[id];
         if (c.status != Status.Accepted) revert WrongStatus();
-        IPriceFeed feed = markets[c.marketId].feed;
-        (, int256 answer,, uint256 at,) = feed.getRoundData(roundId);
-        (,,, uint256 previousAt,) = feed.getRoundData(roundId - 1);
-        if (previousAt == 0 || previousAt > c.acceptedAt || at <= c.acceptedAt) revert WrongRound();
-        if (answer <= 0 || at > c.acceptedAt + START_WINDOW || at >= endsAt(id)) revert StalePrice();
-        c.startPrice = uint128(uint256(answer));
+        (uint256 price, uint256 at) = _startPrice(c, roundId);
+        if (price == 0) revert PriceRounds.StalePrice();
+        c.startPrice = uint128(price);
+        c.startedAt = uint40(at);
         c.status = Status.Live;
-        emit Started(id, uint256(answer));
+        emit Started(id, price);
     }
 
     /// @notice Pays the winner, or returns both stakes if the price did not move. Anyone can call this.
-    /// @param roundId The feed round in force at the end. The round after it must exist and be later.
-    function finish(uint256 id, uint80 roundId) external nonReentrant {
+    /// @param rounds The feed round in force at the end. More than one only after a phase change.
+    function finish(uint256 id, uint80[] calldata rounds) external nonReentrant {
         Challenge storage c = _challenges[id];
         if (c.status != Status.Live) revert WrongStatus();
         uint256 end = endsAt(id);
         if (block.timestamp <= end) revert NotExpired();
         Market memory m = markets[c.marketId];
-        (, int256 answer,, uint256 at,) = m.feed.getRoundData(roundId);
-        (,,, uint256 nextAt,) = m.feed.getRoundData(roundId + 1);
-        if (at == 0 || at > end || nextAt <= end) revert WrongRound();
-        if (answer <= 0 || at + m.maxPriceAge < end) revert StalePrice();
+        uint256 price = m.feed.priceAt(c.phase, end, m.maxPriceAge, rounds);
+        if (price == 0) revert PriceRounds.StalePrice();
 
-        uint256 price = uint256(answer);
         c.endPrice = uint128(price);
         if (price == c.startPrice) return _refundBoth(id, c);
         address winner = (price > c.startPrice) == c.makerUp ? c.maker : c.taker;
@@ -190,30 +199,62 @@ contract Challenges is Ownable2Step, ReentrancyGuard {
         c.status = Status.Won;
         fees += fee;
         emit Finished(id, winner, price, pot - fee);
-        usd.safeTransfer(winner, pot - fee);
+        _pay(winner, pot - fee);
     }
 
-    /// @notice Returns both stakes when the feed never gave a usable price.
-    function refund(uint256 id) external nonReentrant {
+    /// @notice Returns both stakes when the feed never gave a usable price. A bet that has one can only
+    /// be finished, however long nobody does so.
+    /// @param rounds Proof. For a bet that never started, the last round before the one that would have
+    /// started it. Otherwise the round in force at the end, for every phase from the bet's own on.
+    function refund(uint256 id, uint80[] calldata rounds) external nonReentrant {
         Challenge storage c = _challenges[id];
-        if (c.status != Status.Accepted && c.status != Status.Live) revert WrongStatus();
-        if (block.timestamp <= endsAt(id) + REFUND_DELAY) revert RefundNotReady();
+        if (c.status == Status.Accepted) {
+            if (block.timestamp <= c.acceptedAt + START_WINDOW) revert RefundNotReady();
+            if (block.timestamp <= c.acceptedAt + LAST_RESORT) {
+                if (rounds.length != 1) revert PriceRounds.WrongRound();
+                (uint256 price,) = _startPrice(c, rounds[0] + 1);
+                if (price != 0) revert RefundNotReady();
+            }
+        } else if (c.status == Status.Live) {
+            uint256 end = endsAt(id);
+            if (block.timestamp <= end) revert RefundNotReady();
+            if (block.timestamp <= end + LAST_RESORT) {
+                Market memory m = markets[c.marketId];
+                if (!m.feed.noPriceAt(c.phase, end, m.maxPriceAge, rounds)) revert RefundNotReady();
+            }
+        } else {
+            revert WrongStatus();
+        }
         _refundBoth(id, c);
+    }
+
+    /// @dev The price in `roundId`, which must be the first after the margin. Zero if it cannot start the bet.
+    function _startPrice(Challenge storage c, uint80 roundId) private view returns (uint256 price, uint256 at) {
+        IPriceFeed feed = markets[c.marketId].feed;
+        if (uint64(roundId) == 0 || PriceRounds.phaseOf(roundId) != c.phase) revert PriceRounds.WrongRound();
+        feed.requireInForce(roundId - 1, uint256(c.acceptedAt) + START_MARGIN);
+        int256 answer;
+        uint256 observedAt;
+        (, answer, observedAt, at,) = feed.getRoundData(roundId);
+        // The feed must also have looked at the market after the bet was accepted.
+        if (answer > 0 && at != 0 && at <= c.acceptedAt + START_WINDOW && observedAt > c.acceptedAt) {
+            price = uint256(answer);
+        }
     }
 
     function _refundBoth(uint256 id, Challenge storage c) private {
         c.status = Status.Refunded;
         emit Refunded(id);
-        usd.safeTransfer(c.maker, c.stake);
-        usd.safeTransfer(c.taker, c.stake);
+        _pay(c.maker, c.stake);
+        _pay(c.taker, c.stake);
     }
 
     // ----------------------------------------------------------------- views
 
-    /// @notice When an accepted bet ends.
+    /// @notice When a started bet ends. Zero before it has started.
     function endsAt(uint256 id) public view returns (uint256) {
         Challenge storage c = _challenges[id];
-        return uint256(c.acceptedAt) + c.duration;
+        return c.startedAt == 0 ? 0 : uint256(c.startedAt) + c.duration;
     }
 
     function getChallenge(uint256 id) external view returns (Challenge memory) {

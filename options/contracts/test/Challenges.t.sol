@@ -5,7 +5,9 @@ import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Challenges} from "../src/Challenges.sol";
-import {TestDollar, TestFeed} from "./OptionsDesk.t.sol";
+import {Payouts} from "../src/Payouts.sol";
+import {IPriceFeed, PriceRounds} from "../src/PriceRounds.sol";
+import {TestDollar, TestFeed, one} from "./OptionsDesk.t.sol";
 
 abstract contract ChallengeFixture is Test {
     TestDollar usd;
@@ -20,7 +22,7 @@ abstract contract ChallengeFixture is Test {
         usd = new TestDollar();
         feed = new TestFeed();
         feed.push(100e8, block.timestamp - 60);
-        bets = new Challenges(IERC20(address(usd)), owner, 1e6, 500e6, 0);
+        bets = new Challenges(IERC20(address(usd)), owner, IPriceFeed(address(0)), 1e6, 500e6, 0);
         vm.prank(owner);
         bets.addMarket(feed, 1 hours);
         for (uint256 i; i < 2; i++) {
@@ -41,11 +43,11 @@ abstract contract ChallengeFixture is Test {
         bets.accept(id);
     }
 
-    /// Accepts at the current time and locks in `price` five seconds later.
+    /// Accepts at the current time and locks in `price` as soon as that is allowed.
     function startAt(uint256 id, int256 price) internal {
         join(id);
-        feed.push(price, block.timestamp + 5);
-        vm.warp(block.timestamp + 6);
+        feed.push(price, block.timestamp + 31);
+        vm.warp(block.timestamp + 32);
         bets.start(id, feed.last());
     }
 
@@ -55,7 +57,7 @@ abstract contract ChallengeFixture is Test {
         uint80 round = feed.last();
         feed.push(price * 3, end + 1);
         vm.warp(end + 2);
-        bets.finish(id, round);
+        bets.finish(id, one(round));
     }
 
     function status(uint256 id) internal view returns (uint8) {
@@ -104,27 +106,28 @@ contract ChallengesTest is ChallengeFixture {
         bets.withdrawFees(owner);
         assertEq(usd.balanceOf(owner), 0.8e6);
         vm.prank(owner);
-        vm.expectRevert(Challenges.BadConfig.selector);
+        vm.expectRevert(Payouts.BadConfig.selector);
         bets.setTerms(1e6, 500e6, 501);
     }
 
-    function test_onlyTheFirstPriceAfterAcceptingStartsTheBet() public {
+    function test_onlyTheFirstPriceAfterTheMarginStartsTheBet() public {
         uint256 id = create(true);
         vm.expectRevert(Challenges.WrongStatus.selector);
         bets.start(id, 1);
-        feed.push(101e8, block.timestamp); // round 2, same second as accepting
         join(id);
-        feed.push(102e8, block.timestamp + 5); // round 3
-        feed.push(103e8, block.timestamp + 9); // round 4
-        vm.warp(block.timestamp + 10);
-        vm.expectRevert(Challenges.WrongRound.selector);
-        bets.start(id, 2);
-        vm.expectRevert(Challenges.WrongRound.selector);
-        bets.start(id, 4);
-        vm.expectRevert(Challenges.WrongRound.selector);
-        bets.start(id, 5);
+        uint256 joined = block.timestamp;
+        feed.push(102e8, joined + 30); // round 2, may still show the market as it was before
+        feed.push(103e8, joined + 31); // round 3
+        feed.push(104e8, joined + 40); // round 4
+        vm.warp(joined + 50);
+        uint80[4] memory wrong = [uint80(0), 2, 4, 5];
+        for (uint256 i; i < 4; i++) {
+            vm.expectRevert(PriceRounds.WrongRound.selector);
+            bets.start(id, wrong[i]);
+        }
         bets.start(id, 3);
-        assertEq(bets.getChallenge(id).startPrice, 102e8);
+        assertEq(bets.getChallenge(id).startPrice, 103e8);
+        assertEq(bets.endsAt(id), joined + 31 + 1 hours, "runs its full length from the starting price");
         vm.expectRevert(Challenges.WrongStatus.selector);
         bets.start(id, 3);
     }
@@ -137,59 +140,101 @@ contract ChallengesTest is ChallengeFixture {
         feed.push(102e8, end); // round 4
         vm.warp(end);
         vm.expectRevert(Challenges.NotExpired.selector);
-        bets.finish(id, 4);
+        bets.finish(id, one(4));
         vm.warp(end + 5);
-        vm.expectRevert(Challenges.WrongRound.selector); // no later round yet
-        bets.finish(id, 4);
         feed.push(50e8, end + 5); // round 5
-        vm.expectRevert(Challenges.WrongRound.selector);
-        bets.finish(id, 3);
-        vm.expectRevert(Challenges.WrongRound.selector);
-        bets.finish(id, 5);
-        bets.finish(id, 4);
+        vm.expectRevert(PriceRounds.WrongRound.selector);
+        bets.finish(id, one(3));
+        vm.expectRevert(PriceRounds.WrongRound.selector);
+        bets.finish(id, one(5));
+        vm.expectRevert(PriceRounds.WrongRound.selector);
+        bets.finish(id, new uint80[](0));
+        bets.finish(id, one(4));
         assertEq(bets.getChallenge(id).winner, ann);
         vm.expectRevert(Challenges.WrongStatus.selector);
-        bets.finish(id, 4);
-        vm.warp(end + 2 days);
+        bets.finish(id, one(4));
+        vm.warp(end + 60 days);
         vm.expectRevert(Challenges.WrongStatus.selector);
-        bets.refund(id);
+        bets.refund(id, one(4));
     }
 
-    function test_refundWhenNoPriceArrives() public {
-        uint256 late = create(true);
-        join(late);
-        uint256 dead = create(true);
-        startAt(dead, 100e8); // also the first round after `late`
-        uint256 unstarted = create(true);
-        join(unstarted);
-        feed.push(100e8, block.timestamp + 11 minutes);
-        vm.warp(block.timestamp + 12 minutes);
-        uint80 round = feed.last();
-        vm.expectRevert(Challenges.StalePrice.selector);
-        bets.start(unstarted, round);
-
-        uint256 end = bets.endsAt(unstarted);
-        vm.warp(end + 1 days);
+    /// Such a bet used to hold both stakes for its whole length and a day more.
+    function test_aBetThatNeverStartsIsRefundedAtOnce() public {
+        vm.prank(ann);
+        uint256 id = bets.create(0, true, 20e6, 8 days, 1 days, address(0));
+        join(id); // after round 1
+        uint256 joined = block.timestamp;
+        vm.warp(joined + 75 minutes);
         vm.expectRevert(Challenges.RefundNotReady.selector);
-        bets.refund(unstarted);
-        vm.warp(end + 1 days + 1);
-        bets.refund(unstarted);
-        bets.refund(dead);
-        bets.refund(late);
+        bets.refund(id, one(1));
+        vm.warp(joined + 75 minutes + 1);
+        uint256 snap = vm.snapshotState();
+        bets.refund(id, one(1)); // nothing published at all
         assertEq(usd.balanceOf(ann), 1_000_000e6);
         assertEq(usd.balanceOf(ben), 1_000_000e6);
+        vm.revertToState(snap);
+        feed.push(100e8, block.timestamp); // too late
+        vm.expectRevert(PriceRounds.StalePrice.selector);
+        bets.start(id, 2);
+        bets.refund(id, one(1));
+        assertEq(status(id), uint8(Challenges.Status.Refunded));
     }
 
-    function test_staleFinalPriceIsRefused() public {
+    function test_noRefundForABetThatCanStart() public {
+        uint256 id = create(true);
+        join(id);
+        feed.push(100e8, block.timestamp + 40);
+        vm.warp(block.timestamp + 2 days);
+        vm.expectRevert(Challenges.RefundNotReady.selector);
+        bets.refund(id, one(1));
+        vm.expectRevert(PriceRounds.WrongRound.selector); // hiding the round that would start it
+        bets.refund(id, one(2));
+        bets.start(id, 2);
+    }
+
+    /// The loser could once cancel a lost bet a day after it ended.
+    function test_noRefundWhileAFinalPriceExists() public {
+        uint256 id = create(true);
+        startAt(id, 100e8);
+        uint256 end = bets.endsAt(id);
+        feed.push(120e8, end - 10); // round 3
+        feed.push(121e8, end + 10);
+        vm.warp(end + 30 days);
+        vm.expectRevert(Challenges.RefundNotReady.selector);
+        bets.refund(id, one(3));
+        vm.expectRevert(PriceRounds.WrongRound.selector);
+        bets.refund(id, one(2));
+        bets.finish(id, one(3));
+        assertEq(bets.getChallenge(id).winner, ann);
+    }
+
+    function test_staleFinalPriceIsRefunded() public {
         vm.prank(ann);
         uint256 id = bets.create(0, true, 20e6, 1 days, 1 days, address(0));
         startAt(id, 100e8);
         uint80 round = feed.last();
         uint256 end = bets.endsAt(id);
+        vm.expectRevert(Challenges.RefundNotReady.selector);
+        bets.refund(id, one(round));
         feed.push(120e8, end + 1);
         vm.warp(end + 2);
-        vm.expectRevert(Challenges.StalePrice.selector);
-        bets.finish(id, round);
+        vm.expectRevert(PriceRounds.StalePrice.selector);
+        bets.finish(id, one(round));
+        bets.refund(id, one(round));
+        assertEq(usd.balanceOf(ann), 1_000_000e6);
+    }
+
+    function test_lastResortNeedsNoFeed() public {
+        uint256 waiting = create(true);
+        join(waiting);
+        uint256 running = create(true);
+        startAt(running, 100e8);
+        vm.mockCallRevert(address(feed), bytes(""), bytes("gone"));
+        vm.warp(block.timestamp + 30 days + 2 hours);
+        bets.refund(waiting, new uint80[](0));
+        bets.refund(running, new uint80[](0));
+        assertEq(usd.balanceOf(ann), 1_000_000e6);
+        assertEq(usd.balanceOf(ben), 1_000_000e6);
     }
 
     function test_joiningRules() public {
@@ -242,7 +287,7 @@ contract ChallengesTest is ChallengeFixture {
         vm.expectRevert(Challenges.BadTerms.selector);
         bets.create(0, true, 500e6 + 1, 1 hours, 1 days, address(0));
         vm.expectRevert(Challenges.BadTerms.selector);
-        bets.create(0, true, 20e6, 5 minutes - 1, 1 days, address(0));
+        bets.create(0, true, 20e6, 15 minutes - 1, 1 days, address(0));
         vm.expectRevert(Challenges.BadTerms.selector);
         bets.create(0, true, 20e6, 8 days + 1, 1 days, address(0));
         vm.expectRevert(Challenges.BadTerms.selector);
@@ -270,7 +315,7 @@ contract ChallengesTest is ChallengeFixture {
         bets.accept(waiting);
         vm.prank(ann);
         bets.cancel(waiting);
-        feed.push(100e8, block.timestamp + 5);
+        feed.push(100e8, block.timestamp + 31);
         bets.start(id, feed.last());
         endAt(id, 110e8);
         assertEq(usd.balanceOf(ann), 1_000_020e6);
@@ -288,6 +333,9 @@ contract ChallengesTest is ChallengeFixture {
         bets.setTerms(1, 1, 0);
         vm.expectRevert(err);
         bets.withdrawFees(address(this));
+        vm.prank(owner);
+        vm.expectRevert(Payouts.BadConfig.selector);
+        bets.renounceOwnership();
     }
 }
 
@@ -299,7 +347,7 @@ contract ChallengeHandler is ChallengeFixture {
     function open(bool up, uint256 stake, uint256 duration) external {
         stake = bound(stake, 1e6, 500e6);
         vm.prank(ann);
-        live.push(bets.create(0, up, uint96(stake), uint32(bound(duration, 5 minutes, 8 days)), 1 days, address(0)));
+        live.push(bets.create(0, up, uint96(stake), uint32(bound(duration, 15 minutes, 8 days)), 1 days, address(0)));
         held += stake;
     }
 
@@ -327,8 +375,9 @@ contract ChallengeHandler is ChallengeFixture {
         }
         uint256 end = bets.endsAt(id);
         if (c.status == Challenges.Status.Accepted || block.timestamp > end) {
-            if (block.timestamp <= end + 1 days) vm.warp(end + 1 days + 1);
-            bets.refund(id);
+            uint256 from = c.status == Challenges.Status.Accepted ? c.acceptedAt : end;
+            if (block.timestamp <= from + 30 days) vm.warp(from + 30 days + 1);
+            bets.refund(id, new uint80[](0));
         } else {
             (,,, uint256 lastAt,) = feed.latestRoundData();
             if (lastAt > end - 10) return;
