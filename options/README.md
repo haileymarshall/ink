@@ -1,4 +1,4 @@
-# Options on Ink
+# Ink Duets
 
 Simple up-or-down options on crypto, stocks and gold (18 markets), on the Ink test network. Fake money only: the contracts have not been audited.
 

@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import { usePoll, type Challenge, type State } from "./api.ts";
 import { WinCard } from "./card.tsx";
-import { BrushChart } from "./charts.tsx";
+import { BrushPicture } from "./charts.tsx";
 import { Page } from "./ui.tsx";
 import { clock, price, short, span, usd } from "./format.ts";
 import { LiveChart, useNow } from "./live.tsx";
@@ -53,7 +53,7 @@ export function Challenges({ state, account, connect }: { state: State; account:
   );
 }
 
-export function List({ items, state, me, empty }: { items: Challenge[] | null; state: State; me: string | null; empty: string }) {
+function List({ items, state, me, empty }: { items: Challenge[] | null; state: State; me: string | null; empty: string }) {
   if (!items) return <p class="empty">Loading.</p>;
   if (items.length === 0) return <p class="empty">{empty}</p>;
   return (
@@ -178,7 +178,7 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
       <main class="bet">
         <h1>{market.name}. Up or down in {length(c.duration)}?</h1>
         <p class="lead">{closed ? "Nobody joined in time. The stake is being returned." : maker ? "Send this link to whoever you want to bet against." : `Someone says ${word(c.makerUp)}. Do you say ${word(!c.makerUp)}?`}</p>
-        <BrushChart market={market} />
+        <BrushPicture market={market} />
         {corners}
         {!closed && (maker ? (
           <div class="share">

@@ -41,7 +41,7 @@ async function draw(canvas: HTMLCanvasElement, win: Win) {
 
   g.fillStyle = INK;
   g.font = `800 60px ${SERIF}`;
-  g.fillText("Ink", 76, 124);
+  g.fillText("Ink Duets", 76, 124);
   let size = 190;
   do g.font = `800 ${size}px ${SERIF}`; while (g.measureText(win.profit).width > W - 152 && (size -= 6) > 60);
   g.fillText(win.profit, 70, 1130);
@@ -61,7 +61,7 @@ export function WinCard({ win }: { win: Win }) {
     if (!blob) return setNote("The picture could not be saved. Try again.");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "ink-win.png";
+    a.download = "ink-duets-win.png";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     setNote("Saved. Add the picture to your post.");

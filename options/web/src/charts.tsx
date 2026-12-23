@@ -12,10 +12,35 @@ export interface Level { price: number; label: string }
 type Candle = [number, number, number, number, number];
 const INTERVALS = [["5m", "5 min"], ["15m", "15 min"], ["1h", "1 hour"], ["4h", "4 hours"], ["1d", "1 day"]];
 
+const STYLES = [["brush", "Brush"], ["candles", "Candles"], ["line", "Line"]] as const;
+
 export function PriceChart({ market, levels }: { market: Market; levels: Level[] }) {
   const [interval, setLength] = useState("1h");
-  const [candles, setCandles] = useState(true);
+  const [style, setStyle] = useState<(typeof STYLES)[number][0]>("brush");
   const { data, stale, error } = usePoll<Candle[]>(`candles?market=${market.symbol}&interval=${interval}`, 15);
+  return (
+    <section class={`chart${style === "brush" ? "" : " paper"}`}>
+      <div class="chart-bar">
+        <div class="tabs" role="group" aria-label="Candle length">
+          {INTERVALS.map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={interval === id} aria-label={label} onClick={() => setLength(id)}>{id}</button>
+          ))}
+        </div>
+        <div class="tabs" role="group" aria-label="Chart style">
+          {STYLES.map(([id, label]) => <button key={id} type="button" aria-pressed={style === id} onClick={() => setStyle(id)}>{label}</button>)}
+        </div>
+      </div>
+      {style === "brush"
+        ? <BrushChart market={market} data={stale ? null : data} id={`${market.symbol}${interval}`} level={levels[0]} />
+        : <Plot {...{ market, levels, data, stale, interval }} candles={style === "candles"} />}
+      {error && !data && <p class="chart-error">The chart could not load. It will try again shortly.</p>}
+    </section>
+  );
+}
+
+interface PlotProps { market: Market; levels: Level[]; data: Candle[] | null; stale: boolean; interval: string; candles: boolean }
+
+function Plot({ market, levels, data, stale, interval, candles }: PlotProps) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const series = useRef<ISeriesApi<"Candlestick" | "Area"> | null>(null);
@@ -84,43 +109,32 @@ export function PriceChart({ market, levels }: { market: Market; levels: Level[]
     });
   }, [wanted, candles, market.symbol]);
 
+  return <div class={`chart-box${stale ? " loading" : ""}`} ref={box} role="img" aria-label={`${market.name} price chart, now ${price(market.spot)}`} />;
+}
+
+/** The last 72 candles as one stroke of the brush, with the price a bet needs drawn across it. */
+export function BrushChart({ market, data, id, level }: { market: Market; data: Candle[] | null; id: string; level?: Level }) {
+  const [box, { w, h }] = useSize<HTMLDivElement>({ w: 760, h: 400 });
+  const closes = (data ?? []).slice(-73, -1).map((c, i): [number, number] => [i, c[4]]);
+  const line = thin([...closes, [closes.length, market.spot]], w < 600 ? 12 : 18);
+  const all = [...line.map((p) => p[1]), ...(level ? [level.price] : [])];
+  const [lo, hi] = [Math.min(...all), Math.max(...all)];
+  const size = Math.min(18, Math.max(9, w / 52));
+  const edge = size * 2;
+  const y = (p: number) => edge + (1 - (p - lo) / (hi - lo || 1)) * (h - 2 * edge);
+  const dabs = line.map(([i, p], k): Dab => [edge / 2 + (i / Math.max(1, closes.length)) * (w - edge), y(p), pressure(k, line.length)]);
   return (
-    <section class="chart">
-      <div class="chart-bar">
-        <div class="tabs" role="group" aria-label="Candle length">
-          {INTERVALS.map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={interval === id} aria-label={label} onClick={() => setLength(id)}>{id}</button>
-          ))}
-        </div>
-        <div class="tabs" role="group" aria-label="Chart style">
-          <button type="button" aria-pressed={candles} onClick={() => setCandles(true)}>Candles</button>
-          <button type="button" aria-pressed={!candles} onClick={() => setCandles(false)}>Line</button>
-        </div>
-      </div>
-      <div class={`chart-box${stale ? " loading" : ""}`} ref={box} role="img" aria-label={`${market.name} price chart, now ${price(market.spot)}`} />
-      {error && !data && <p class="chart-error">The chart could not load. It will try again shortly.</p>}
-    </section>
+    <div class="brush-chart" ref={box} role="img" aria-label={`${market.name} price as one brush stroke, now ${price(market.spot)}`}>
+      {data && level && <p class={`goal${y(level.price) < h / 2 ? " under" : ""}`} style={{ top: `${y(level.price)}px` }}>{level.label} <b>{price(level.price, market.spot)}</b></p>}
+      {data && <Stroke id={id} dabs={dabs} width={w} height={h} size={size} drops={26} />}
+    </div>
   );
 }
 
-/** The last few days as one stroke of the brush. */
-export function BrushChart({ market }: { market: Market }) {
-  const [box, { w, h }] = useSize<HTMLDivElement>({ w: 1200, h: 330 });
+/** The brush chart on its own, for pages without chart controls. */
+export function BrushPicture({ market }: { market: Market }) {
   const { data } = usePoll<Candle[]>(`candles?market=${market.symbol}&interval=1h`, 60);
-  const closes = (data ?? []).slice(-73, -1).map((c, i): [number, number] => [i, c[4]]);
-  const line = thin([...closes, [closes.length, market.spot]], w < 600 ? 12 : 18);
-  const lo = Math.min(...line.map((p) => p[1]));
-  const hi = Math.max(...line.map((p) => p[1]));
-  const size = Math.min(20, Math.max(10, w / 62));
-  const edge = size * 1.8;
-  const dabs = line.map(([i, p], k): Dab => [
-    edge / 2 + (i / Math.max(1, closes.length)) * (w - edge), edge + (1 - (p - lo) / (hi - lo || 1)) * (h - 2 * edge), pressure(k, line.length),
-  ]);
-  return (
-    <div class="brush-chart" ref={box} role="img" aria-label={`${market.name} over the last three days, now ${price(market.spot)}`}>
-      {data && <Stroke id={market.symbol} dabs={dabs} width={w} height={h} size={size} drops={34} />}
-    </div>
-  );
+  return <BrushChart market={market} data={data} id={market.symbol} />;
 }
 
 export function Spark({ points, up }: { points: number[]; up: boolean }) {

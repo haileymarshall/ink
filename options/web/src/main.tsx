@@ -4,12 +4,11 @@ import "@fontsource/zen-kaku-gothic-new/latin-700.css";
 import "./style.css";
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { usePoll, type Challenge, type Market, type Option, type Quote, type State } from "./api.ts";
-import { BetPage, CashOut, standing } from "./bet.tsx";
-import { ChallengePage, Challenges, List } from "./challenges.tsx";
-import { BrushChart, PayoffChart, PriceChart, type Payoff } from "./charts.tsx";
+import { usePoll, type Market, type Option, type Quote, type State } from "./api.ts";
+import { BetPage } from "./bet.tsx";
+import { ChallengePage, Challenges } from "./challenges.tsx";
+import { PayoffChart, PriceChart, Spark, type Payoff } from "./charts.tsx";
 import { amount, date, percent, price, short, signed, span, usd } from "./format.ts";
-import { Glide } from "./live.tsx";
 import { Page, Seal } from "./ui.tsx";
 import { explain, useAccount, type Account, type Wallet } from "./wallet.ts";
 
@@ -44,13 +43,13 @@ function App() {
   const market = state?.markets.find((m) => m.symbol === param) ?? state?.markets[0];
 
   useEffect(() => {
-    document.title = page === "trade" && market ? `${market.symbol} ${price(market.spot)} · Ink` : "Ink";
+    document.title = page === "trade" && market ? `${market.symbol} ${price(market.spot)} · Ink Duets` : "Ink Duets";
   }, [page, market?.symbol, market?.spot]);
 
   return (
     <>
       <header>
-        <a class="brand" href="#/trade"><Seal size={40} class="filled" />Ink</a>
+        <a class="brand" href="#/trade"><Seal size={34} class="filled" />Ink Duets</a>
         <nav aria-label="Main">
           {PAGES.map(([id, label]) => <a key={id} href={`#/${id}`} aria-current={page === id ? "page" : undefined}>{label}</a>)}
         </nav>
@@ -126,17 +125,26 @@ function WalletDialog({ account, close }: { account: Account; close: () => void 
 }
 
 function MarketList({ markets, current }: { markets: Market[]; current: string }) {
-  const strip = useRef<HTMLElement>(null);
+  const list = useRef<HTMLElement>(null);
+  const groups = [...new Set(markets.map((m) => m.group))];
   useEffect(() => {
-    const [box, chosen] = [strip.current!, strip.current!.querySelector<HTMLElement>("[aria-current]")];
+    // On small screens the list is a strip that scrolls sideways.
+    const [box, chosen] = [list.current!, list.current!.querySelector<HTMLElement>("[aria-current]")];
     if (chosen) box.scrollLeft = chosen.offsetLeft - box.offsetLeft - (box.clientWidth - chosen.offsetWidth) / 2;
   }, [current]);
   return (
-    <nav class="markets" aria-label="Markets" ref={strip}>
-      {markets.map((m) => (
-        <a key={m.symbol} href={`#/trade/${m.symbol}`} aria-current={m.symbol === current ? "true" : undefined}>
-          <b>{m.name}</b><small>{price(m.spot)} <Move value={m.change} /></small>
-        </a>
+    <nav class="markets wash" aria-label="Markets" ref={list}>
+      {groups.map((g) => (
+        <section key={g}>
+          <h2>{g}</h2>
+          {markets.filter((m) => m.group === g).map((m) => (
+            <a key={m.symbol} href={`#/trade/${m.symbol}`} aria-current={m.symbol === current ? "true" : undefined}>
+              <span><b>{m.symbol}</b><small>{m.name}</small></span>
+              <Spark points={m.spark} up={m.change >= 0} />
+              <span class="right"><b>{price(m.spot)}</b><small><Move value={m.change} /></small></span>
+            </a>
+          ))}
+        </section>
       ))}
     </nav>
   );
@@ -165,37 +173,23 @@ function Trade({ state, market, account, mine, bought, connect }: TradeProps) {
     [option?.breakEven, option?.capPrice],
   );
   const open = mine?.filter((o) => !o.closed) ?? null;
-  const bet = open?.find((o) => o.market === market.symbol) ?? open?.[0];
 
   return (
     <main class="trade">
       <MarketList markets={state.markets} current={market.symbol} />
-      <section class="hero">
-        <h1>One stroke.<br />Up or down.</h1>
-        <div class="now">
-          <b>{market.name}</b>
-          <strong>{price(market.spot)}</strong>
-          <b>{percent(market.change)} today</b>
-        </div>
-      </section>
-      <BrushChart market={market} />
-      <div class="panels">
-        <Ticket {...{ state, market, account, connect, up, setUp, days, setDays, budget, setBudget, valid, query, q, option, bought }} error={quote.error} />
-        <section class="panel white">
-          {bet ? <YourBet key={bet.id} option={bet} state={state} account={account} done={bought} /> : (
-            <>
-              <h2>What you could make</h2>
-              {option && q ? <PayoffChart option={option} spot={q.spot} symbol={market.name} /> : <p class="hint">Pick a side to see it.</p>}
-              <p class="hint">Slide along the line to try a final price.</p>
-              <Seal size={64} class="stamp low" />
-            </>
-          )}
+      <div class="centre">
+        <section class="market-head">
+          <h1>{market.name} <small>{market.symbol}</small></h1>
+          <p class="big">{price(market.spot)}</p>
+          <dl>
+            <div><dt>24 hours</dt><dd>{percent(market.change)}</dd></div>
+            <div><dt>High</dt><dd>{price(market.high, market.spot)}</dd></div>
+            <div><dt>Low</dt><dd>{price(market.low, market.spot)}</dd></div>
+            <div><dt>Usual daily move</dt><dd>±{(market.vol / Math.sqrt(365) * 100).toFixed(1)}%</dd></div>
+          </dl>
         </section>
-        <OpenChallenges state={state} account={account} />
-      </div>
-      <div class="paper">
         <PriceChart market={market} levels={levels} />
-        <section class="activity">
+        <section class="activity paper">
           <div class="tabs" role="group" aria-label="Show">
             <button type="button" aria-pressed={tab === "mine"} onClick={() => setTab("mine")}>Your open bets{open?.length ? ` (${open.length})` : ""}</button>
             <button type="button" aria-pressed={tab === "all"} onClick={() => setTab("all")}>Everyone's bets</button>
@@ -209,23 +203,8 @@ function Trade({ state, market, account, mine, bought, connect }: TradeProps) {
           )}
         </section>
       </div>
+      <Ticket {...{ state, market, account, connect, up, setUp, days, setDays, budget, setBudget, valid, query, q, option, bought }} error={quote.error} />
     </main>
-  );
-}
-
-function YourBet({ option: o, state, account, done }: { option: Option; state: State; account: Account; done: () => void }) {
-  const market = state.markets.find((m) => m.symbol === o.market)!;
-  const ended = o.expiry <= state.now;
-  return (
-    <>
-      <h2 class="plain">Your bet: {market.name} {o.up ? "up" : "down"}, {usd(o.cost, 0)}</h2>
-      <b class="big-number"><Glide value={o.value!} format={usd} /></b>
-      <p>{standing(o, market.spot, ended)}{!ended && ` Ends in ${span(o.expiry - state.now)}.`}</p>
-      <a href={`#/bet/${o.id}`}>Watch it live</a>
-      <PayoffChart option={o} spot={market.spot} symbol={market.name} />
-      <CashOut option={o} account={account} done={done} />
-      <Seal size={64} class="stamp" />
-    </>
   );
 }
 
@@ -235,19 +214,6 @@ function Protection({ market: m }: { market: Market }) {
   if (m.hedgeError) return <span class="down">⚠ {m.hedgeError}</span>;
   if (m.sold && !m.position) return <span class="down">Not protected yet</span>;
   return <>{Math.abs(m.target - m.position) <= 0.25 * Math.abs(m.target) ? "✓ Protected" : "Partly protected"}</>;
-}
-
-function OpenChallenges({ state, account }: { state: State; account: Account }) {
-  const { data } = usePoll<Challenge[]>("challenges", 5);
-  const me = account.address?.toLowerCase();
-  const open = data?.filter((c) => c.status === "open" && c.joinBy > state.now && c.maker.toLowerCase() !== me && (!c.opponent || c.opponent.toLowerCase() === me)) ?? null;
-  return (
-    <section class="panel wash">
-      <h2>Open challenges</h2>
-      <List items={open && open.slice(0, 3)} state={state} me={account.address} empty="Nobody is waiting right now." />
-      <a class="quiet" href="#/challenges">Challenge someone</a>
-    </section>
-  );
 }
 
 interface TicketProps {
@@ -290,7 +256,7 @@ function Ticket(t: TicketProps) {
   const label = !account.address ? "Connect wallet" : needsMoney ? "Get $1,000 of test money" : `Make your mark for ${usd(t.valid ? spend : 0, spend % 1 ? 2 : 0)}`;
 
   return (
-    <form class="ticket panel black" onSubmit={submit}>
+    <form class="ticket black" onSubmit={submit}>
       <div class="sides" role="radiogroup" aria-label="Direction">
         {[true, false].map((v) => (
           <label key={String(v)} class={v ? "up" : "down"}>
@@ -318,6 +284,7 @@ function Ticket(t: TicketProps) {
       </fieldset>
       {option && q ? (
         <>
+          <PayoffChart option={option} spot={q.spot} symbol={market.symbol} />
           <dl class="summary">
             <div><dt>You profit {t.up ? "above" : "below"}</dt><dd>{price(option.breakEven, option.strike)}</dd></div>
             <div><dt>Most you can get back</dt><dd>{usd(option.max)}</dd></div>
@@ -350,7 +317,7 @@ function OptionTable({ options, now, everyone, finished, empty }: { options: Opt
     if (everyone) return [...head, o.openedAt ? `${span(now - o.openedAt)} ago` : "–", price(o.strike), usd(o.cost), result ?? `Ends in ${left}`];
     if (finished) return [...head, price(o.strike), ended, usd(o.cost), usd(o.payout!), result];
     return [...head, price(o.strike), price(o.breakEven, o.strike), usd(o.cost), <span class={o.value! >= o.cost ? "up" : "down"}>{usd(o.value!)}</span>, usd(o.max), left,
-      <a class="quiet watch" href={`#/bet/${o.id}`}>{o.cashOut === null ? "Watch live" : `Watch or cash out`}</a>];
+      <a class="quiet watch" href={`#/bet/${o.id}`}>{o.cashOut === null ? "Watch live" : `Cash out`}</a>];
   };
   return (
     <div class="table">

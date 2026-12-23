@@ -6,7 +6,7 @@ import { Glide, LiveChart, useNow } from "./live.tsx";
 import { explain, type Account } from "./wallet.ts";
 
 /** The button that closes an option at once for what it is worth. */
-export function CashOut({ option: o, account, done }: { option: Option; account: Account; done: () => void }) {
+function CashOut({ option: o, account, done }: { option: Option; account: Account; done: () => void }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
   const mine = account.address?.toLowerCase() === o.buyer.toLowerCase();
@@ -34,7 +34,7 @@ export function CashOut({ option: o, account, done }: { option: Option; account:
 }
 
 /** How an open option is doing, in words. */
-export function standing(o: Option, spot: number, ended: boolean): string {
+function standing(o: Option, spot: number, ended: boolean): string {
   if (ended) return "Time is up. Getting the final price.";
   const ahead = (spot - o.breakEven) * (o.up ? 1 : -1);
   const gap = price(Math.abs(ahead), o.strike);
