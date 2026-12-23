@@ -6,7 +6,7 @@ export function Seal({ size, class: c = "" }: { size: number; class?: string }) 
   return <svg class={`seal ${c}`} width={size} height={size} viewBox="0 0 100 100" aria-hidden="true"><rect x="2.5" y="2.5" width="95" height="95" rx="11" /><path d={SEAL} /></svg>;
 }
 
-/** A page with its title on the red ground and its content on paper. */
+/** A page with its title on the coloured ground and its content on paper. */
 export function Page({ title, lead, children, class: c = "" }: { title: string; lead?: ComponentChildren; children: ComponentChildren; class?: string }) {
   return (
     <main class={c}>

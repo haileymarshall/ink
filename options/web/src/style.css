@@ -1,21 +1,21 @@
-/* One red ground, black ink, white paper. Gains are ink. Losses are red ink. */
+/* One coloured ground, black ink, white paper. Gains are ink. Losses are crimson. */
 :root {
   color-scheme: light;
-  --red: #e5391f; --ink: #140d0b; --white: #ffffff; --wash: #f3ece8;
+  --field: #9d86ff; --field-lit: #ac98ff; --loss: #d61f57; --ink: #140d0b; --white: #ffffff; --wash: #f3ece8;
   --serif: "Shippori Mincho B1", "Times New Roman", serif;
   --font: "Zen Kaku Gothic New", system-ui, sans-serif;
-  --bg: var(--red); --text: var(--ink); --dim: var(--ink); --line: var(--ink); --raised: var(--ink);
-  --up: var(--ink); --down: var(--red); --down-text: var(--ink);
+  --bg: var(--field); --text: var(--ink); --dim: var(--ink); --line: var(--ink); --raised: var(--ink);
+  --up: var(--ink); --down: var(--loss); --down-text: var(--ink);
   --gutter: clamp(16px, 3.2vw, 44px);
 }
-.paper, .white { --bg: var(--white); --dim: #655a55; --line: #e0d6d1; --raised: var(--wash); --down-text: #c32b13; }
-.wash { --bg: var(--wash); --dim: #655a55; --line: #d9cbc4; --raised: var(--white); --down-text: #b92811; }
-.black { --bg: var(--ink); --text: var(--white); --dim: #cbbfba; --line: #574a45; --raised: #2c201c; --up: var(--white); --down-text: #ff8a74; color-scheme: dark; }
+.paper, .white { --bg: var(--white); --dim: #655a55; --line: #e0d6d1; --raised: var(--wash); --down-text: #bd1549; }
+.wash { --bg: var(--wash); --dim: #655a55; --line: #d9cbc4; --raised: var(--white); --down-text: #b01243; }
+.black { --bg: var(--ink); --text: var(--white); --dim: #cbbfba; --line: #574a45; --raised: #2c201c; --up: var(--white); --down-text: #ff86a4; color-scheme: dark; }
 .paper, .white, .wash, .black { background: var(--bg); color: var(--text); }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html { background: var(--red); }
-body { background: var(--red); color: var(--ink); font: 16px/1.45 var(--font); min-height: 100vh; overflow-x: clip; -webkit-font-smoothing: antialiased; }
+html { background: var(--field); }
+body { background: var(--field); color: var(--ink); font: 16px/1.45 var(--font); min-height: 100vh; overflow-x: clip; -webkit-font-smoothing: antialiased; }
 #app { min-height: 100vh; display: flex; flex-direction: column; }
 main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 a { color: inherit; text-underline-offset: 4px; }
@@ -30,8 +30,8 @@ span.down { color: var(--down-text); font-weight: 700; }
 h1, .big-number, .big { font-family: var(--serif); font-weight: 800; letter-spacing: -0.02em; line-height: 1; }
 h1 { font-size: clamp(38px, 4.4vw, 54px); text-wrap: balance; }
 h2 { font-family: var(--serif); font-weight: 800; font-size: 26px; line-height: 1.2; }
-.seal rect { fill: none; stroke: var(--red); stroke-width: 5; }
-.seal path { fill: var(--red); }
+.seal rect { fill: none; stroke: var(--field); stroke-width: 5; }
+.seal path { fill: var(--field); }
 .seal.filled rect { fill: var(--ink); stroke: var(--ink); }
 
 header { display: flex; align-items: center; gap: 28px; min-height: 68px; padding: 0 20px; border-bottom: 2px solid var(--ink); }
@@ -55,7 +55,7 @@ header nav a[aria-current] { background: var(--ink); color: var(--white); font-w
 .markets h2 { font-size: 19px; padding: 16px 20px 6px; }
 .markets a { display: grid; grid-template-columns: minmax(0, 1fr) 46px 80px; align-items: center; gap: 10px; padding: 8px 20px; text-decoration: none; font-variant-numeric: lining-nums tabular-nums; }
 .markets a:hover { background: var(--white); }
-.markets a[aria-current] { --up: var(--white); --down: #ff8a74; --down-text: #ff8a74; --dim: #cbbfba; --text: var(--white); background: var(--ink); color: var(--white); }
+.markets a[aria-current] { --up: var(--white); --down: #ff86a4; --down-text: #ff86a4; --dim: #cbbfba; --text: var(--white); background: var(--ink); color: var(--white); }
 .markets a > span { display: grid; min-width: 0; }
 .markets small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .markets a > span:first-child small { color: var(--dim); }
@@ -89,11 +89,11 @@ legend { margin-bottom: 6px; }
 .sides span { font: 800 26px/1 var(--serif); min-height: 60px; }
 :is(.sides, .choices) input:checked + span, .choices button[aria-pressed="true"] { background: var(--text); color: var(--bg); font-weight: 700; }
 .sides input:checked + span { font-weight: 800; }
-input:focus-visible + span { outline: 3px solid var(--red); outline-offset: 2px; }
+input:focus-visible + span { outline: 3px solid var(--field); outline-offset: 2px; }
 .choices.small { margin-top: 8px; }
 .money { display: flex; align-items: baseline; gap: 6px; border-bottom: 2px solid var(--text); font: 800 32px/1.1 var(--serif); }
 .money input { width: 100%; background: none; border: 0; outline: 0; padding: 4px 0; appearance: textfield; }
-.money:focus-within { border-color: var(--red); }
+.money:focus-within { border-color: var(--field); }
 .money input::-webkit-inner-spin-button { display: none; }
 .summary { display: grid; gap: 7px; }
 .summary div { display: flex; justify-content: space-between; gap: 12px; }
@@ -101,8 +101,8 @@ input:focus-visible + span { outline: 3px solid var(--red); outline-offset: 2px;
 .summary dd { font-weight: 700; font-variant-numeric: lining-nums tabular-nums; }
 .placeholder { min-height: 110px; color: var(--dim); display: grid; place-content: center; text-align: center; }
 .buy, .take { width: 100%; min-height: 58px; font-size: 19px; font-weight: 700; padding: 0 16px; }
-.buy { background: var(--red); color: var(--ink); }
-.buy:hover:enabled { background: #f0492f; }
+.buy { background: var(--field); color: var(--ink); }
+.buy:hover:enabled { background: var(--field-lit); }
 .take { border: 2px solid var(--text); font-variant-numeric: tabular-nums; }
 .take:hover:enabled { background: var(--text); color: var(--bg); }
 .hint, .note, .fine { color: var(--dim); font-size: 15px; }
@@ -121,10 +121,10 @@ input:focus-visible + span { outline: 3px solid var(--red); outline-offset: 2px;
 .payoff-plot polyline { fill: none; stroke-width: 4; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .payoff-plot line { vector-effect: non-scaling-stroke; }
 g.win polyline { stroke: var(--up); } g.win polygon { fill: var(--up); opacity: 0.16; }
-g.lose polyline { stroke: var(--red); } g.lose polygon { fill: var(--red); opacity: 0.4; }
+g.lose polyline { stroke: var(--loss); } g.lose polygon { fill: var(--loss); opacity: 0.4; }
 .axis { stroke: var(--line); } .cursor { stroke: var(--dim); }
 .dot { position: absolute; width: 16px; height: 16px; margin: -8px; border-radius: 50%; border: 3px solid var(--bg); pointer-events: none; }
-.dot.win { background: var(--up); } .dot.lose { background: var(--red); }
+.dot.win { background: var(--up); } .dot.lose { background: var(--loss); }
 .payoff-plot input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
 .payoff-plot:has(input:focus-visible) { outline: 3px solid var(--text); outline-offset: 4px; }
 .payoff-ends { display: flex; justify-content: space-between; gap: 8px; color: var(--dim); font-size: 14px; margin-top: 6px; }
@@ -179,11 +179,11 @@ main > .paper:last-child { flex: 1; }
 .tile > b { font: 800 34px/1.2 var(--serif); font-variant-numeric: lining-nums; letter-spacing: -0.02em; }
 .tile > b span { font-weight: 800; }
 .meter { height: 14px; background: var(--wash); margin-top: 28px; }
-.meter i { display: block; height: 100%; min-width: 4px; background: var(--red); }
+.meter i { display: block; height: 100%; min-width: 4px; background: var(--field); }
 .blank { display: grid; justify-items: start; gap: 16px; }
 .prose ol { list-style: none; counter-reset: s; display: grid; gap: 26px; }
 .prose li { counter-increment: s; padding-left: 68px; position: relative; }
-.prose li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 44px; height: 44px; background: var(--red); color: var(--ink); display: grid; place-content: center; font: 800 24px/1 var(--serif); }
+.prose li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 44px; height: 44px; background: var(--field); color: var(--ink); display: grid; place-content: center; font: 800 24px/1 var(--serif); }
 .prose li h2 { margin: 0 0 4px; }
 .prose dt { font-weight: 700; margin-top: 18px; }
 .prose :is(p, dd) { max-width: 66ch; }
@@ -223,8 +223,8 @@ dialog::backdrop { background: rgb(20 13 11 / 0.7); }
 .bet-foot dd { font: 800 24px/1.3 var(--serif); font-variant-numeric: lining-nums; }
 .bet-foot .big-number { font-size: clamp(48px, 7vw, 72px); }
 .bet-foot .cash-out { flex: 0 1 340px; }
-.bet-foot .take { background: var(--red); color: var(--ink); border: 0; min-height: 68px; font-size: 22px; }
-.bet-foot .take:hover:enabled { background: #f0492f; color: var(--ink); }
+.bet-foot .take { background: var(--field); color: var(--ink); border: 0; min-height: 68px; font-size: 22px; }
+.bet-foot .take:hover:enabled { background: var(--field-lit); color: var(--ink); }
 .over > div { display: grid; gap: 18px; justify-items: start; }
 .over .lead { margin-top: 0; }
 .win-card { display: grid; gap: 14px; width: min(420px, 100%); }

@@ -6,14 +6,14 @@ export interface Win { profit: string; bet: string; result: string; link: string
 
 const W = 1080;
 const H = 1350;
-const [RED, INK, WHITE] = ["#e5391f", "#140d0b", "#ffffff"];
+const [FIELD, INK, WHITE] = ["#9d86ff", "#140d0b", "#ffffff"];
 const SERIF = '"Shippori Mincho B1", serif';
 const SANS = '"Zen Kaku Gothic New", sans-serif';
 
 async function draw(canvas: HTMLCanvasElement, win: Win) {
   await Promise.all([document.fonts.load(`800 100px ${SERIF}`), document.fonts.load(`700 40px ${SANS}`)]).catch(() => {});
   const g = canvas.getContext("2d")!;
-  g.fillStyle = RED;
+  g.fillStyle = FIELD;
   g.fillRect(0, 0, W, H);
 
   const [cx, cy, radius] = [W / 2, 500, 300];
@@ -35,7 +35,7 @@ async function draw(canvas: HTMLCanvasElement, win: Win) {
   g.fill();
   g.scale(2.5, 2.5);
   g.translate(-50, -50);
-  g.fillStyle = RED;
+  g.fillStyle = FIELD;
   g.fill(new Path2D(SEAL));
   g.restore();
 
