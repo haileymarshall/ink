@@ -1,0 +1,22 @@
+export const usd = (n: number, digits = 2) =>
+  n.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+/** Prices keep about five significant digits, whatever the market. */
+export const priceDigits = (n: number) => (n >= 10_000 ? 0 : n >= 10 ? 2 : n >= 0.1 ? 4 : 5);
+export const price = (n: number, like = n) => usd(n, priceDigits(like));
+
+export const percent = (n: number, digits = 2) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n * 100).toFixed(digits)}%`;
+export const signed = (n: number) => `${n > 0.004 ? "+" : n < -0.004 ? "−" : ""}${usd(Math.abs(n))}`;
+export const amount = (n: number) => n.toLocaleString("en-US", { maximumSignificantDigits: 4 });
+export const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
+
+export const date = (t: number) =>
+  new Date(t * 1000).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+
+export function span(seconds: number): string {
+  if (seconds < 60) return "under a minute";
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+}

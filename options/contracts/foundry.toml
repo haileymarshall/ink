@@ -1,0 +1,26 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["../node_modules"]
+solc = "0.8.30"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 1000
+remappings = [
+  "@openzeppelin/contracts/=../node_modules/@openzeppelin/contracts/",
+  "forge-std/=../node_modules/forge-std/src/",
+]
+allow_paths = ["../node_modules"]
+
+[fuzz]
+runs = 1000
+
+[invariant]
+runs = 64
+depth = 64
+fail_on_revert = true
+
+[rpc_endpoints]
+ink_sepolia = "https://rpc-gel-sepolia.inkonchain.com"

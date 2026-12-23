@@ -1,0 +1,169 @@
+import {
+  AreaSeries, CandlestickSeries, ColorType, createChart, LineStyle, type IChartApi, type IPriceLine, type ISeriesApi, type UTCTimestamp,
+} from "lightweight-charts";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { usePoll, type Market } from "./api.ts";
+import { price, priceDigits, signed, usd } from "./format.ts";
+
+const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+export interface Level { price: number; label: string }
+type Candle = [number, number, number, number, number];
+const INTERVALS = [["5m", "5 min"], ["15m", "15 min"], ["1h", "1 hour"], ["4h", "4 hours"], ["1d", "1 day"]];
+
+export function PriceChart({ market, levels }: { market: Market; levels: Level[] }) {
+  const [interval, setLength] = useState("1h");
+  const [candles, setCandles] = useState(true);
+  const { data, stale, error } = usePoll<Candle[]>(`candles?market=${market.symbol}&interval=${interval}`, 15);
+  const box = useRef<HTMLDivElement>(null);
+  const chart = useRef<IChartApi | null>(null);
+  const series = useRef<ISeriesApi<"Candlestick" | "Area"> | null>(null);
+  const lines = useRef<IPriceLine[]>([]);
+  const shown = useRef("");
+
+  useEffect(() => {
+    const c = createChart(box.current!, {
+      autoSize: true,
+      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css("--dim"), fontFamily: css("--font"), fontSize: 12 },
+      grid: { vertLines: { visible: false }, horzLines: { color: css("--line") } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.12, bottom: 0.1 } },
+      timeScale: { borderColor: css("--line"), timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      crosshair: { vertLine: { color: css("--dim"), labelBackgroundColor: css("--raised") }, horzLine: { color: css("--dim"), labelBackgroundColor: css("--raised") } },
+    });
+    chart.current = c;
+    return () => { c.remove(); chart.current = null; };
+  }, []);
+
+  useEffect(() => {
+    const c = chart.current!;
+    const spot = market.spot;
+    const priceFormat = { type: "custom" as const, formatter: (p: number) => price(p, spot).replace("$", ""), minMove: 10 ** -priceDigits(spot) };
+    const s = candles
+      ? c.addSeries(CandlestickSeries, { upColor: css("--up"), downColor: css("--down"), wickUpColor: css("--up"), wickDownColor: css("--down"), borderVisible: false, priceFormat })
+      : c.addSeries(AreaSeries, { lineColor: css("--text"), lineWidth: 2, topColor: "rgba(236,238,242,0.10)", bottomColor: "rgba(236,238,242,0)", priceFormat });
+    series.current = s;
+    lines.current = [];
+    shown.current = "";
+    return () => { if (chart.current) c.removeSeries(s); series.current = null; };
+  }, [candles, market.symbol]);
+
+  useEffect(() => {
+    if (!data || stale || !series.current) return;
+    const rows = data.map(([time, open, high, low, close], i) => {
+      // The newest candle follows the live price between refreshes.
+      const c = i === data.length - 1 ? market.spot : close;
+      const t = (time - new Date(time * 1000).getTimezoneOffset() * 60) as UTCTimestamp;
+      return candles ? { time: t, open, high: Math.max(high, c), low: Math.min(low, c), close: c } : { time: t, value: c };
+    });
+    series.current.setData(rows as any);
+    const key = `${market.symbol}:${interval}`;
+    if (shown.current !== key) {
+      chart.current!.timeScale().setVisibleLogicalRange({ from: rows.length - Math.min(110, rows.length), to: rows.length + 6 });
+      shown.current = key;
+    }
+  }, [data, stale, candles, market.symbol, market.spot]);
+
+  const wanted = levels.map((l) => `${l.label}${l.price}`).join();
+  useEffect(() => {
+    const s = series.current;
+    if (!s) return;
+    for (const l of lines.current) s.removePriceLine(l);
+    lines.current = levels.map((l) =>
+      s.createPriceLine({ price: l.price, title: l.label, color: css("--dim"), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, axisLabelColor: css("--raised"), axisLabelTextColor: css("--text") }),
+    );
+    // Stretch the scale so that the levels being explained are actually on screen.
+    s.applyOptions({
+      autoscaleInfoProvider: (original: () => any) => {
+        const r = original();
+        if (!r || levels.length === 0) return r;
+        const all = levels.map((l) => l.price);
+        r.priceRange = { minValue: Math.min(r.priceRange.minValue, ...all), maxValue: Math.max(r.priceRange.maxValue, ...all) };
+        return r;
+      },
+    });
+  }, [wanted, candles, market.symbol]);
+
+  return (
+    <section class="chart">
+      <div class="chart-bar">
+        <div class="tabs" role="group" aria-label="Candle length">
+          {INTERVALS.map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={interval === id} aria-label={label} onClick={() => setLength(id)}>{id}</button>
+          ))}
+        </div>
+        <div class="tabs" role="group" aria-label="Chart style">
+          <button type="button" aria-pressed={candles} onClick={() => setCandles(true)}>Candles</button>
+          <button type="button" aria-pressed={!candles} onClick={() => setCandles(false)}>Line</button>
+        </div>
+      </div>
+      <div class={`chart-box${stale ? " loading" : ""}`} ref={box} role="img" aria-label={`${market.name} price chart, now ${price(market.spot)}`} />
+      {error && !data && <p class="chart-error">The chart could not load. It will try again shortly.</p>}
+    </section>
+  );
+}
+
+export function Spark({ points, up }: { points: number[]; up: boolean }) {
+  const min = Math.min(...points);
+  const range = Math.max(...points) - min || 1;
+  const d = points.map((p, i) => `${((i / (points.length - 1)) * 60).toFixed(1)},${(19 - ((p - min) / range) * 18).toFixed(1)}`).join(" ");
+  return <svg class="spark" viewBox="0 0 60 20" aria-hidden="true"><polyline points={d} style={{ stroke: `var(--${up ? "up" : "down"})` }} /></svg>;
+}
+
+export interface Payoff { up: boolean; strike: number; size: number; cost: number; max: number; breakEven: number; capPrice: number }
+export const payoutAt = (o: Payoff, p: number) => Math.min(Math.max((o.up ? p - o.strike : o.strike - p) * o.size, 0), o.max);
+
+/** Profit or loss against the final price. Drag, or use the arrow keys, to try a price. */
+export function PayoffChart({ option: o, spot, symbol }: { option: Payoff; spot: number; symbol: string }) {
+  const W = 320;
+  const H = 132;
+  const width = Math.abs(o.capPrice - o.strike);
+  const [lo, hi] = o.up ? [o.strike - width * 0.45, o.capPrice + width * 0.2] : [o.capPrice - width * 0.2, o.strike + width * 0.45];
+  // Kept as a share of the range so that it stays put while prices refresh.
+  const [at, setAt] = useState<number | null>(null);
+  useEffect(() => setAt(null), [o.up, symbol]);
+  const share = at ?? ((o.breakEven + o.capPrice) / 2 - lo) / (hi - lo);
+  const p = lo + share * (hi - lo);
+  const x = (v: number) => ((v - lo) / (hi - lo)) * W;
+  const top = 10;
+  const y = (v: number) => top + ((o.max - o.cost - v) / o.max) * (H - top - 10);
+  const zero = y(0);
+  const path = (o.up ? [lo, o.strike, o.capPrice, hi] : [lo, o.capPrice, o.strike, hi]).map((v) => [x(v), y(payoutAt(o, v) - o.cost)]);
+  const line = path.map(([a, b]) => `${a},${b}`).join(" ");
+  const area = `0,${zero} ${line} ${W},${zero}`;
+  const profit = payoutAt(o, p) - o.cost;
+  const move = p / spot - 1;
+  const id = o.up ? "u" : "d";
+  return (
+    <div class="payoff">
+      <p class="payoff-read">
+        <span>If {symbol} ends at <b>{price(p, o.strike)}</b> <small>({move >= 0 ? "up" : "down"} {Math.abs(move * 100).toFixed(1)}%)</small></span>
+        <span>you {profit >= 0 ? "make" : "lose"} <b class={profit >= 0 ? "up" : "down"}>{signed(profit)}</b></span>
+      </p>
+      <div class="payoff-plot">
+        <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+          <clipPath id={`win-${id}`}><rect x="0" y="0" width={W} height={zero} /></clipPath>
+          <clipPath id={`lose-${id}`}><rect x="0" y={zero} width={W} height={H} /></clipPath>
+          {(["win", "lose"] as const).map((k) => (
+            <g key={k} clip-path={`url(#${k}-${id})`} class={k}>
+              <polygon points={area} />
+              <polyline points={line} />
+            </g>
+          ))}
+          <line class="axis" x1="0" x2={W} y1={zero} y2={zero} />
+          <line class="cursor" x1={x(p)} x2={x(p)} y1="0" y2={H} />
+        </svg>
+        <i class={`dot ${profit >= 0 ? "win" : "lose"}`} style={{ left: `${share * 100}%`, top: `${(y(profit) / H) * 100}%` }} />
+        <input
+          type="range" min="0" max="1" step="0.005" value={share} aria-label={`Try a final ${symbol} price`}
+          aria-valuetext={`${price(p, o.strike)}, ${profit >= 0 ? "profit" : "loss"} ${usd(Math.abs(profit))}`}
+          onInput={(e) => setAt(Number(e.currentTarget.value))}
+          onPointerMove={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setAt(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)));
+          }}
+        />
+      </div>
+      <p class="payoff-ends"><span>{price(lo, o.strike)}</span><span>Final {symbol} price</span><span>{price(hi, o.strike)}</span></p>
+    </div>
+  );
+}
