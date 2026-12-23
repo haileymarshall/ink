@@ -8,27 +8,12 @@ const TABLE = (() => {
   let s = 1337;
   return Float32Array.from({ length: 4096 }, () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296));
 })();
-const at = (x: number, y: number) => TABLE[(((x * 73856093) ^ (y * 19349663)) >>> 0) & 4095];
-function noise(x: number, y: number): number {
+export const at = (x: number, y: number) => TABLE[(((x * 73856093) ^ (y * 19349663)) >>> 0) & 4095];
+export function noise(x: number, y: number): number {
   const [i, j] = [Math.floor(x), Math.floor(y)];
   const ease = (t: number) => t * t * (3 - 2 * t);
   const [u, v] = [ease(x - i), ease(y - j)];
   return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v;
-}
-
-/** Fills in a smooth path between dabs. */
-export function smooth(dabs: Dab[], steps: number): Dab[] {
-  const out: Dab[] = [];
-  for (let i = 0; i < dabs.length - 1; i++) {
-    const [a, b, c, d] = [dabs[Math.max(0, i - 1)], dabs[i], dabs[i + 1], dabs[Math.min(dabs.length - 1, i + 2)]];
-    for (let k = 0; k < steps; k++) {
-      const t = k / steps;
-      const f = (n: 0 | 1 | 2) =>
-        0.5 * (2 * b[n] + (c[n] - a[n]) * t + (2 * a[n] - 5 * b[n] + 4 * c[n] - d[n]) * t * t + (3 * b[n] - a[n] - 3 * c[n] + d[n]) * t ** 3);
-      out.push([f(0), f(1), Math.max(0.1, f(2))]);
-    }
-  }
-  return dabs.length ? [...out, dabs[dabs.length - 1]] : out;
 }
 
 /** Paints a path bristle by bristle. The ink runs dry towards the end. */
@@ -80,25 +65,6 @@ export function splatter(g: CanvasRenderingContext2D, path: Dab[], size: number,
   }
 }
 
-/** A price line as one brush stroke. `dabs` are in pixels. It is painted in from the left when `id` changes. */
-export function Stroke({ id, dabs, width, height, size, drops = 0 }: { id: string; dabs: Dab[]; width: number; height: number; size: number; drops?: number }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const shape = dabs.map((d) => d.map((n) => Math.round(n * 2)).join()).join(";");
-  useEffect(() => {
-    const c = canvas.current!;
-    const scale = Math.min(2, devicePixelRatio || 1);
-    c.width = width * scale;
-    c.height = height * scale;
-    const g = c.getContext("2d")!;
-    g.scale(scale, scale);
-    const color = getComputedStyle(c).color;
-    const path = smooth(dabs, Math.max(4, Math.ceil(320 / Math.max(1, dabs.length))));
-    paint(g, path, size, color);
-    if (drops) splatter(g, path, size, color, drops);
-  }, [shape, width, height, size, drops]);
-  return <canvas key={id} class="stroke" ref={canvas} style={{ width: `${width}px`, height: `${height}px` }} aria-hidden="true" />;
-}
-
 /** The size of an element, kept up to date. */
 export function useSize<T extends HTMLElement>(fallback: { w: number; h: number }) {
   const ref = useRef<T>(null);
@@ -126,5 +92,3 @@ export function thin(points: [number, number][], count: number): [number, number
     points[points.length - 1],
   ];
 }
-/** A hand never presses evenly. */
-export const pressure = (i: number, count: number) => (i === 0 || i === count - 1 ? 0.45 : 0.8 + 0.5 * at(i, 21));
