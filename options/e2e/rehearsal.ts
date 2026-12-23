@@ -134,6 +134,17 @@ try {
   await connect(a);
   await a.getByRole("button", { name: "$50", exact: true }).click();
   await a.getByRole("button", { name: /Get \$1,000/ }).click();
+  // A price that gets worse between the screen and the wallet must stop the purchase.
+  await a.getByRole("button", { name: /Make your mark for \$50/ }).waitFor({ timeout: 30_000 });
+  await a.waitForResponse((r) => r.url().includes("/api/quote") && r.ok());
+  await a.route("**/api/quote*", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    await route.fulfill({ response: res, json: { ...body, breakEven: body.breakEven * 1.03 } });
+  }, { times: 1 });
+  await a.getByRole("button", { name: /Make your mark for \$50/ }).click();
+  await a.getByText("The price moved while you were deciding").waitFor({ timeout: 30_000 });
+  step("a worse price stopped the purchase");
   await a.getByRole("button", { name: /Make your mark for \$50/ }).click({ timeout: 30_000 });
   await a.waitForURL(/#\/bet\/0$/, { timeout: 30_000 });
   await a.locator(".take").waitFor({ timeout: 30_000 });

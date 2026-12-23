@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { createPublicClient, createWalletClient, custom, defineChain, http, parseAbi, parseEventLogs, zeroAddress, type Address } from "viem";
 import { challengesAbi, deskAbi, settled } from "../../server/src/abi.ts";
 import { api, type Quote, type State } from "./api.ts";
@@ -31,6 +31,7 @@ function useWallets(): Wallet[] {
 export function useAccount(state: State | null) {
   const wallets = useWallets();
   const [wallet, setWallet] = useState<Wallet | null>(null);
+  const buying = useRef(false);
   const [address, setAddress] = useState<Address | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
   const [gas, setGas] = useState<bigint | null>(null);
@@ -122,11 +123,24 @@ export function useAccount(state: State | null) {
     await refresh();
   }
 
-  async function buy(query: string, budget: number, step: (text: string) => void) {
+  async function buy(query: string, budget: number, shown: { up: boolean; breakEven: number }, step: (text: string) => void) {
+    if (buying.current) throw new Error("Finish the purchase that is already open in your wallet first.");
+    buying.current = true;
+    try {
+      return await purchase(query, budget, shown, step);
+    } finally {
+      buying.current = false;
+    }
+  }
+
+  async function purchase(query: string, budget: number, shown: { up: boolean; breakEven: number }, step: (text: string) => void) {
     const cost = BigInt(Math.round(budget * 1e6));
     const confirm = await allow(state!.desk, cost, step);
     // Ask again: the price on screen may have expired while the wallet was open.
-    const { quote, signature } = await api<Quote>(`quote?${query}&buyer=${address}`);
+    const { quote, signature, breakEven } = await api<Quote>(`quote?${query}&buyer=${address}`);
+    if ((breakEven - shown.breakEven) * (shown.up ? 1 : -1) > 0.005 * shown.breakEven) {
+      throw new Error("The price moved while you were deciding. Check the new numbers and try again.");
+    }
     step(`${confirm} the purchase in your wallet`);
     const args = Object.fromEntries(Object.entries(quote).map(([k, v]) => [k, typeof v === "string" && k !== "buyer" ? BigInt(v) : v]));
     const { logs } = await send({ address: state!.desk, abi: deskAbi, functionName: "buy", args: [args, signature] });

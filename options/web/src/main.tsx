@@ -154,11 +154,8 @@ function Trade({ state, market, account, mine, bought, connect }: TradeProps) {
   const valid = spend >= state.minBudget && spend <= state.maxBudget;
   const query = `market=${market.symbol}&side=${up ? "up" : "down"}&days=${days}&budget=${spend}`;
   const quote = usePoll<Quote>(valid ? `quote?${query}&buyer=${account.address ?? "0x0000000000000000000000000000000000000001"}` : null, 6);
-  // Hold the last quote for this market and side while a new one loads, so nothing jumps.
-  const held = useRef<{ key: string; quote: Quote } | null>(null);
-  const key = `${market.symbol}${up}`;
-  if (quote.data) held.current = { key, quote: quote.data };
-  const q = valid && held.current?.key === key ? held.current.quote : null;
+  // Never show the terms of one bet next to the choices of another.
+  const q = valid && !quote.stale && !quote.error ? quote.data : null;
   const option: Payoff | null = q && {
     up, strike: Number(q.quote.strike) / 1e8, size: Number(q.quote.size) / 1e18, cost: Number(q.quote.premium) / 1e6,
     max: Number(q.quote.maxPayout) / 1e6, breakEven: q.breakEven, capPrice: q.capPrice,
@@ -285,7 +282,7 @@ function Ticket(t: TicketProps) {
     if (!account.address) return t.connect();
     if (needsMoney) return void act(account.mint, "You now have $1,000 more of test money.");
     void act(async () => {
-      const id = await account.buy(t.query, spend, (text) => setNote({ text }));
+      const id = await account.buy(t.query, spend, { up: t.up, breakEven: option!.breakEven }, (text) => setNote({ text }));
       t.bought();
       location.hash = `#/bet/${id}`;
     }, "Bought. It pays out by itself when it ends.");

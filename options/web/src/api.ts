@@ -29,7 +29,7 @@ export interface Quote {
 }
 
 export async function api<T>(path: string): Promise<T> {
-  const res = await fetch(`/api/${path}`);
+  const res = await fetch(`/api/${path}`, { signal: AbortSignal.timeout(20_000) });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error);
   return body;
@@ -44,21 +44,31 @@ export function usePoll<T>(path: string | null, seconds: number) {
     if (!path) return;
     let live = true;
     let turn = 0;
+    let answered = 0;
+    let waiting = 0;
+    setError(null);
     const run = async () => {
       const mine = ++turn;
+      waiting++;
       try {
         const value = await api<T>(path);
-        if (live && mine === turn) {
+        // Take every answer that is newer than the last one, so a slow connection still loads.
+        if (live && mine > answered) {
+          answered = mine;
           setData({ path, value });
           setError(null);
         }
       } catch (e) {
-        if (live && mine === turn) setError((e as Error).message);
+        if (live && mine > answered) {
+          answered = mine;
+          setError((e as Error).name === "TimeoutError" ? "The app is slow to answer. Trying again." : (e as Error).message);
+        }
       }
+      waiting--;
     };
     refresh.current = run;
     void run();
-    const timer = setInterval(() => { if (!document.hidden) void run(); }, seconds * 1000);
+    const timer = setInterval(() => { if (!document.hidden && waiting < 3) void run(); }, seconds * 1000);
     return () => { live = false; clearInterval(timer); };
   }, [path, seconds]);
   return { data: data && path ? data.value : null, stale: data?.path !== path, error, refresh: () => refresh.current() };
