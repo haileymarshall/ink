@@ -92,8 +92,6 @@ contract OptionsDesk is EIP712, Payouts {
         "Quote(address buyer,uint256 marketId,bool isCall,uint256 strike,uint256 size,uint256 expiry,uint256 premium,uint256 maxPayout,uint256 deadline,uint256 nonce)"
     );
     bytes32 public constant BUY_BACK_TYPEHASH = keccak256("BuyBack(uint256 id,uint256 amount,uint256 deadline)");
-    /// If the feed itself can no longer be read this long after expiry, premiums go back without any proof.
-    uint256 public constant LAST_RESORT = 30 days;
     uint256 private constant BPS = 10_000;
     /// strike decimals (8) + size decimals (18) - dollar decimals (6)
     uint256 private constant PAYOUT_SCALE = 1e20;
@@ -275,16 +273,13 @@ contract OptionsDesk is EIP712, Payouts {
 
     /// @notice Returns the premium when the feed never gave a usable settlement price. An option that has
     /// one can only be settled, however long nobody does so.
-    /// @param rounds Proof: the round in force at expiry for every phase from the option's own on. Not
-    /// needed once the feed itself has been unreadable until the last resort.
+    /// @param rounds Proof: the round in force at expiry for every phase from the option's own on.
     function refund(uint256 id, uint80[] calldata rounds) external nonReentrant {
         Option storage o = _options[id];
         if (o.closed) revert AlreadyClosed();
         if (block.timestamp <= o.expiry + PriceRounds.REFUND_WAIT) revert RefundNotReady();
         Market memory m = markets[o.marketId];
-        if (block.timestamp <= o.expiry + LAST_RESORT || !m.feed.unreadable(o.phase)) {
-            if (!m.feed.noPriceAt(o.phase, o.expiry, m.maxPriceAge, rounds)) revert RefundNotReady();
-        }
+        if (!m.feed.noPriceAt(o.phase, o.expiry, m.maxPriceAge, rounds)) revert RefundNotReady();
         _close(o);
         emit Refunded(id, o.buyer, o.premium);
         _pay(o.buyer, o.premium);

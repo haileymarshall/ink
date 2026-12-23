@@ -228,6 +228,20 @@ contract ChallengesTest is ChallengeFixture {
         assertEq(usd.balanceOf(ann), 1_000_000e6);
     }
 
+    /// A price too large to store would once have been cut down to a small one.
+    function test_anAbsurdPriceDecidesNothing() public {
+        uint256 id = create(true);
+        join(id);
+        uint256 at = block.timestamp + 40;
+        feed.push(int256(1 << 128) + 5, at);
+        vm.warp(block.timestamp + 75 minutes + 1);
+        uint80 round = feed.last();
+        vm.expectRevert(PriceRounds.StalePrice.selector);
+        bets.start(id, round);
+        bets.refund(id, one(round - 1));
+        assertEq(usd.balanceOf(ann), 1_000_000e6);
+    }
+
     function test_lastResortNeedsNoFeed() public {
         uint256 waiting = create(true);
         join(waiting);
@@ -235,8 +249,8 @@ contract ChallengesTest is ChallengeFixture {
         startAt(running, 100e8);
         vm.mockCallRevert(address(feed), bytes(""), bytes("gone"));
         vm.warp(block.timestamp + 30 days + 2 hours);
-        bets.refund(waiting, new uint80[](0));
-        bets.refund(running, new uint80[](0));
+        bets.refund(waiting, one(0));
+        bets.refund(running, one(0));
         assertEq(usd.balanceOf(ann), 1_000_000e6);
         assertEq(usd.balanceOf(ben), 1_000_000e6);
     }
@@ -380,9 +394,9 @@ contract ChallengeHandler is ChallengeFixture {
         uint256 end = bets.endsAt(id);
         if (c.status == Challenges.Status.Accepted || block.timestamp > end) {
             uint256 from = c.status == Challenges.Status.Accepted ? c.acceptedAt : end;
-            if (block.timestamp <= from + 30 days) vm.warp(from + 30 days + 1);
+            if (block.timestamp <= from + 30 days + 30) vm.warp(from + 30 days + 31);
             vm.mockCallRevert(address(feed), bytes(""), bytes("gone"));
-            bets.refund(id, new uint80[](0));
+            bets.refund(id, one(0));
             vm.clearMockedCalls();
         } else {
             (,,, uint256 lastAt,) = feed.latestRoundData();

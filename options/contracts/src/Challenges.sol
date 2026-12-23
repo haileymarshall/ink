@@ -60,8 +60,6 @@ contract Challenges is Payouts {
     uint256 public constant START_MARGIN = 30 seconds;
     /// If no price came this long after accepting, both sides can take their money back at once.
     uint256 public constant START_WINDOW = 75 minutes;
-    /// If the feed itself can no longer be read this long after the end, stakes go back without any proof.
-    uint256 public constant LAST_RESORT = 30 days;
     uint256 public constant MAX_FEE_BPS = 500;
     uint256 private constant BPS = 10_000;
 
@@ -200,24 +198,19 @@ contract Challenges is Payouts {
     /// @notice Returns both stakes when the feed never gave a usable price. A bet that has one can only
     /// be finished, however long nobody does so.
     /// @param rounds Proof. For a bet that never started, the last round before the one that would have
-    /// started it. Otherwise the round in force at the end, for every phase from the bet's own on. Not
-    /// needed once the feed itself has been unreadable until the last resort.
+    /// started it. Otherwise the round in force at the end, for every phase from the bet's own on.
     function refund(uint256 id, uint80[] calldata rounds) external nonReentrant {
         Challenge storage c = _challenges[id];
         Market memory m = markets[c.marketId];
         if (c.status == Status.Accepted) {
             if (block.timestamp <= c.acceptedAt + START_WINDOW) revert RefundNotReady();
-            if (block.timestamp <= c.acceptedAt + LAST_RESORT || !m.feed.unreadable(c.phase)) {
-                if (rounds.length != 1) revert PriceRounds.WrongRound();
-                (uint256 price,) = _startPrice(c, rounds[0] + 1);
-                if (price != 0) revert RefundNotReady();
-            }
+            if (rounds.length != 1) revert PriceRounds.WrongRound();
+            (uint256 price,) = _startPrice(c, rounds[0] + 1);
+            if (price != 0) revert RefundNotReady();
         } else if (c.status == Status.Live) {
             uint256 end = endsAt(id);
             if (block.timestamp <= end + PriceRounds.REFUND_WAIT) revert RefundNotReady();
-            if (block.timestamp <= end + LAST_RESORT || !m.feed.unreadable(c.phase)) {
-                if (!m.feed.noPriceAt(c.phase, end, m.maxPriceAge, rounds)) revert RefundNotReady();
-            }
+            if (!m.feed.noPriceAt(c.phase, end, m.maxPriceAge, rounds)) revert RefundNotReady();
         } else {
             revert WrongStatus();
         }
@@ -228,14 +221,13 @@ contract Challenges is Payouts {
     function _startPrice(Challenge storage c, uint80 roundId) private view returns (uint256 price, uint256 at) {
         IPriceFeed feed = markets[c.marketId].feed;
         if (uint64(roundId) == 0 || PriceRounds.phaseOf(roundId) != c.phase) revert PriceRounds.WrongRound();
-        feed.requireInForce(roundId - 1, uint256(c.acceptedAt) + START_MARGIN);
-        int256 answer;
+        uint256 from = uint256(c.acceptedAt) + START_MARGIN;
+        feed.requireInForce(roundId - 1, from);
+        uint256 answer;
         uint256 observedAt;
-        (, answer, observedAt, at,) = feed.getRoundData(roundId);
+        (answer, observedAt, at) = feed.read(roundId, block.timestamp > from + PriceRounds.LAST_RESORT);
         // The feed must also have looked at the market after the bet was accepted.
-        if (answer > 0 && at != 0 && at <= c.acceptedAt + START_WINDOW && observedAt > c.acceptedAt) {
-            price = uint256(answer);
-        }
+        if (at != 0 && at <= c.acceptedAt + START_WINDOW && observedAt > c.acceptedAt) price = answer;
     }
 
     function _refundBoth(uint256 id, Challenge storage c) private {

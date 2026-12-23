@@ -25,6 +25,9 @@ library PriceRounds {
     /// How long to wait before "there is no price" is believed. A contract that replaces a stalled feed
     /// can hold the price already, but it cannot be read until Chainlink has confirmed it.
     uint256 internal constant REFUND_WAIT = 1 days;
+    /// How long a feed that refuses to answer holds a bet up. From then on, a round it will not show counts
+    /// as never published, so every bet can be closed. A price it still shows decides the bet as before.
+    uint256 internal constant LAST_RESORT = 30 days;
 
     function phaseOf(uint80 roundId) internal pure returns (uint16) {
         return uint16(roundId >> 64);
@@ -40,14 +43,36 @@ library PriceRounds {
     function requireInForce(IPriceFeed feed, uint80 roundId, uint256 time)
         internal
         view
-        returns (int256 answer, uint256 at)
+        returns (uint256 answer, uint256 at)
     {
+        bool late = block.timestamp > time + LAST_RESORT;
         if (uint64(roundId) != 0) {
-            (, answer,, at,) = feed.getRoundData(roundId);
+            (answer,, at) = read(feed, roundId, late);
             if (at == 0 || at > time) revert WrongRound();
         }
-        (,,, uint256 nextAt,) = feed.getRoundData(roundId + 1);
+        (,, uint256 nextAt) = read(feed, roundId + 1, late);
         if (nextAt != 0 && nextAt <= time) revert WrongRound();
+    }
+
+    /// @notice One round. An answer nobody could use, zero or below or absurdly large, reads as zero.
+    /// @param late Whether a round the feed refuses to show counts as one that was never published. Only
+    /// after the last resort: until then a feed that has stopped answering may still come back.
+    /// @dev Nobody can fake a refusal by sending too little gas. Of the gas a read runs out of, 1/64 is
+    /// left, and that does not pay for closing a bet.
+    function read(IPriceFeed feed, uint80 roundId, bool late)
+        internal
+        view
+        returns (uint256 answer, uint256 observedAt, uint256 at)
+    {
+        int256 raw;
+        if (late) {
+            try feed.getRoundData(roundId) returns (uint80, int256 a, uint256 b, uint256 c, uint80) {
+                (raw, observedAt, at) = (a, b, c);
+            } catch {}
+        } else {
+            (, raw, observedAt, at,) = feed.getRoundData(roundId);
+        }
+        if (raw > 0 && raw <= int256(uint256(type(uint128).max))) answer = uint256(raw);
     }
 
     /// @notice The price at `time`, which must have passed. Zero if no phase listed has a usable one.
@@ -60,8 +85,8 @@ library PriceRounds {
         if (rounds.length == 0) revert WrongRound();
         for (uint256 i; i < rounds.length; i++) {
             if (phaseOf(rounds[i]) != phase + i) revert WrongRound();
-            (int256 answer, uint256 at) = requireInForce(feed, rounds[i], time);
-            if (answer > 0 && at + maxAge >= time) return uint256(answer);
+            (uint256 answer, uint256 at) = requireInForce(feed, rounds[i], time);
+            if (answer != 0 && at + maxAge >= time) return answer;
         }
         return 0;
     }
@@ -72,19 +97,17 @@ library PriceRounds {
         view
         returns (bool)
     {
-        return priceAt(feed, phase, time, maxAge, rounds) == 0 && phase + rounds.length > currentPhase(feed);
-    }
-
-    /// @notice Whether the feed has stopped answering altogether, so that nothing can be proven about it.
-    /// @dev Cannot be forced by sending too little gas: what is left then does not pay for a refund.
-    function unreadable(IPriceFeed feed, uint16 phase) internal view returns (bool) {
-        try feed.latestRoundData() returns (uint80, int256, uint256, uint256, uint80) {}
-        catch {
-            return true;
-        }
-        try feed.getRoundData((uint80(phase) << 64) | 1) returns (uint80, int256, uint256, uint256, uint80) {
-            return false;
+        if (priceAt(feed, phase, time, maxAge, rounds) != 0) return false;
+        uint256 next = phase + rounds.length;
+        if (block.timestamp <= time + LAST_RESORT) return next > currentPhase(feed);
+        try feed.latestRoundData() returns (uint80 roundId, int256, uint256, uint256, uint80) {
+            return next > phaseOf(roundId);
         } catch {
+            // The feed cannot say which phase is current, so none of the next few may show anything.
+            for (uint256 p = next; p < next + 8; p++) {
+                (,, uint256 at) = read(feed, (uint80(p) << 64) | 1, true);
+                if (at != 0) return false;
+            }
             return true;
         }
     }

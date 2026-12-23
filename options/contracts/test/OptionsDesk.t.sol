@@ -390,8 +390,11 @@ contract OptionsDeskTest is Fixture {
         OptionsDesk.Quote memory q = quote(true);
         uint256 id = buy(q);
         vm.mockCallRevert(address(feed), bytes(""), bytes("gone"));
+        vm.warp(q.expiry + 30 days);
+        vm.expectRevert(bytes("gone"));
+        desk.refund(id, one(0));
         vm.warp(q.expiry + 30 days + 1);
-        desk.refund(id, new uint80[](0));
+        desk.refund(id, one(0));
         assertEq(desk.locked(), 0);
     }
 
@@ -402,7 +405,12 @@ contract OptionsDeskTest is Fixture {
         feed.push(90_000e8, q.expiry - 1);
         vm.warp(q.expiry + 31 days);
         for (uint256 gasSent = 5_000; gasSent < 250_000; gasSent += 500) {
-            (bool ok,) = address(desk).call{gas: gasSent}(abi.encodeCall(desk.refund, (id, new uint80[](0))));
+            (bool ok,) = address(desk).call{gas: gasSent}(abi.encodeCall(desk.refund, (id, one(0))));
+            assertFalse(ok);
+            (ok,) = address(desk).call{gas: gasSent}(abi.encodeCall(desk.refund, (id, one(1))));
+            assertFalse(ok);
+            // Nor may it pass off an older price as the last one.
+            (ok,) = address(desk).call{gas: gasSent}(abi.encodeCall(desk.settle, (id, one(1))));
             assertFalse(ok);
         }
         assertEq(desk.settle(id, one(2)), 500e6);
@@ -502,7 +510,7 @@ contract Handler is Fixture {
         if (expiry <= block.timestamp) {
             if (block.timestamp <= expiry + 30 days) return;
             vm.mockCallRevert(address(feed), bytes(""), bytes("gone"));
-            desk.refund(id, new uint80[](0));
+            desk.refund(id, one(0));
             vm.clearMockedCalls();
         } else {
             settleAt(id, int256(bound(price, 1e8, 200_000e8)));
