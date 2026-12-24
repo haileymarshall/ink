@@ -35,8 +35,14 @@ pnpm run fetch && pnpm backtest BTC
 
 - The final price is the last one the feed published at or before the end. Every bet remembers the feed's phase when it began, so a change of feed contract never gives anyone a choice between two prices (`contracts/src/PriceRounds.sol`).
 - A bet between two people starts at the first price published at least 30 seconds after the second person joins, and runs its full length from there. With no price within 75 minutes, both get their money back.
-- A refund needs proof that no usable price exists. Without proof it is possible only 30 days after the end, in case a feed stops answering.
+- A refund always needs proof that no usable price exists. When a bet ran to its end, it is possible from one day after that. From 30 days after the end, a round the feed refuses to show counts as never published.
 - Options on stocks and gold end only between 15:00 and 20:00 UTC, Monday to Friday. Single stocks are not sold across the weeks in which companies report results. `server/src/calendar.ts` holds the holidays and has to be extended before 2028.
+
+## Known limits of the contracts
+
+- Only list Chainlink's standard proxies for its OCR feeds, never SVR proxies. Feeds that refuse single rounds in the middle of a phase, or use up all their gas when they refuse, could leave a bet that nobody closed for 30 days with two outcomes or with none.
+- The same is true if nine feed contracts in a row were replaced and eight of them never answered.
+- An offer to close an option early names the option by its number. If the network rewrote its last blocks and two purchases swapped places, it could pay the wrong one. Offers last 30 seconds and count against `maxDailyBuyBackLoss`, so keep that limit small.
 
 ## Before real money
 
