@@ -143,6 +143,10 @@ try {
   const a = await open(browser, ann.address);
   const b = await open(browser, ben.address, { width: 390, height: 844 });
   await a.goto(SITE);
+  await a.locator(".preview .ask .cell").first().waitFor({ timeout: 30_000 });
+  await shot(a, "0-launch-page");
+  await a.getByRole("link", { name: "Launch app" }).first().click();
+  await a.waitForURL(/#\/trade$/);
   await connect(a);
   await a.getByRole("button", { name: "$50", exact: true }).click();
   await a.getByRole("button", { name: /Get \$1,000/ }).click();
@@ -174,8 +178,8 @@ try {
   step(`cashed out for $${got.toFixed(2)}`);
 
   await a.goto(`${SITE}/#/trade/SPY`);
-  await a.locator(".ticket .choices span", { hasText: "1 day" }).click();
-  await a.locator(".summary").waitFor({ timeout: 30_000 });
+  await a.getByRole("button", { name: "1 day", exact: true }).click();
+  await a.locator(".payoff").waitFor({ timeout: 30_000 });
   await shot(a, "3-trade");
   await a.getByRole("button", { name: /Buy call for/ }).click({ timeout: 30_000 });
   await a.waitForURL(/#\/bet\/1$/, { timeout: 30_000 });
@@ -189,14 +193,15 @@ try {
   await ask.click();
   await a.getByRole("button", { name: /Buy put for/ }).waitFor();
   await a.locator(".contract", { hasText: "Put" }).waitFor({ timeout: 30_000 });
+  await a.getByRole("button", { name: "Nado book" }).click();
+  await a.locator(".book li").first().waitFor({ timeout: 30_000 });
   await shot(a, "3-pro");
   await a.getByRole("button", { name: /Buy put for/ }).click({ timeout: 30_000 });
   await a.waitForURL(/#\/bet\/2$/, { timeout: 30_000 });
   const picked = await until("the put", async () => (await get("option?id=2")).option);
   assert.deepEqual([picked.market, picked.up, picked.strike], ["SOL", false, strike]);
   await a.goto(`${SITE}/#/portfolio`);
-  await a.getByText(/^SOL .* Put$/).waitFor({ timeout: 30_000 });
-  await a.getByRole("button", { name: "Basic", exact: true }).click();
+  await a.getByText(/^SOL .* Put$/).first().waitFor({ timeout: 30_000 });
   step(`bought the SOL ${strike} put from the chain in Pro`);
 
   await a.goto(`${SITE}/#/challenges`);
@@ -263,9 +268,9 @@ try {
   const stock = await until("the S&P 500", async () => { const { option } = await get("option?id=1"); return option.closed && option; });
   assert.notEqual(stock.settlementPrice, null);
   step(`S&P 500 settled at $${stock.settlementPrice} and paid $${stock.payout}`);
-  await a.goto(`${SITE}/#/portfolio`);
-  await a.getByText("Cashed out").first().waitFor({ timeout: 30_000 });
-  await shot(a, "7-portfolio");
+  await a.goto(`${SITE}/#/history`);
+  await a.getByText("Closed early").first().waitFor({ timeout: 30_000 });
+  await shot(a, "7-history");
   assert.deepEqual(errors, []);
   const bad = log().split("\n").filter((l) => l && !/listening|challenge \d+: |settled option/.test(l));
   if (bad.length) console.log(`server also said:\n${[...new Set(bad)].join("\n")}`);

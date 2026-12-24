@@ -128,3 +128,7 @@ test("a server that comes back late still pays, and refunds only without a price
   await desk.settleExpired();
   assert.deepEqual(world.sent.find((s) => s.args[0] === 26n), { fn: "settle", args: [26n, [inTime]] });
 });
+
+test("Nado's order book is passed on as plain numbers", async () => {
+  assert.deepEqual(await (await import("../src/nado.ts")).book("http://archive", 2, 1), { bids: [[99, 2]], asks: [[101, 3]] });
+});

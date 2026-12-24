@@ -8,7 +8,7 @@ const W = 1080;
 const H = 1350;
 const [FIELD, INK, WHITE] = ["#9d86ff", "#140d0b", "#ffffff"];
 const SERIF = '"Shippori Mincho B1", serif';
-const SANS = '"Zen Kaku Gothic New", sans-serif';
+const SANS = '"Geist Variable", sans-serif';
 
 async function draw(canvas: HTMLCanvasElement, win: Win) {
   await Promise.all([document.fonts.load(`800 100px ${SERIF}`), document.fonts.load(`700 40px ${SANS}`)]).catch(() => {});

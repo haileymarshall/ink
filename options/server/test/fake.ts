@@ -92,6 +92,7 @@ globalThis.fetch = (async (url: any, init: any) => {
   if (body.type === "symbols") {
     return reply({ status: "success", data: { symbols: Object.fromEntries(MARKETS.map((m) => [m.symbol, { product_id: m.productId, size_increment: "1000000000000000", price_increment_x18: "10000000000000000", min_size: "100000000000000000000" }])) } });
   }
+  if (body.type === "market_liquidity") return reply({ status: "success", data: { bids: [[x18(99), x18(2)], [x18(98), x18(1)]], asks: [[x18(101), x18(3)]] } });
   if (body.type === "subaccount_info") return reply({ status: "success", data: { exists: true, perp_balances: [{ product_id: 4, balance: { amount: String(world.position) } }] } });
   world.orders++;
   world.position += BigInt(Math.round(Number(body.place_order.order.amount) * world.fill));

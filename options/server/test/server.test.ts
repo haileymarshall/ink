@@ -224,16 +224,19 @@ test("the chain sells round strikes the contract accepts, dearer than we take th
     for (const vol of [0.2, 0.6, 1.4]) for (const days of [1, 3, 7]) {
       const v = { spot, vol, now: NOW, expiry: NOW + days * 86400 };
       const rows = chainRows(v, { strikeStep, markup: 0.15 });
-      const [calls, puts] = [rows.filter((r) => r.call), rows.filter((r) => r.put)];
+      const [calls, puts] = [rows.filter((r) => r.call?.ask), rows.filter((r) => r.put?.ask)];
       assert.ok(calls.length >= 2 && puts.length >= 2, `${spot} at ${vol} for ${days} days`);
-      assert.ok(rows.every((r) => r.call || r.put));
+      assert.ok(rows.every((r) => r.call?.ask || r.put?.ask), "every strike shown is sold on one side");
       for (const r of rows) {
         // The contract refuses anything 2% past its own price, and that may be 1% from ours.
-        if (r.call) assert.ok(r.strike >= spot * 0.99);
-        if (r.put) assert.ok(r.strike <= spot * 1.01);
+        if (r.call?.ask) assert.ok(r.strike >= spot * 0.99);
+        if (r.put?.ask) assert.ok(r.strike <= spot * 1.01);
         for (const [s, up] of [[r.call, true], [r.put, false]] as const) {
           if (!s) continue;
-          assert.ok(s.ask > s.bid && s.bid > 0);
+          assert.equal(s.ask !== null, sellable(up, r.strike, v), "an ask means that it is sold");
+          assert.ok(s.mark > s.bid && s.bid > 0, "bought earlier, it can still be given back");
+          if (s.ask === null) continue;
+          assert.ok(s.ask > s.mark);
           assert.ok(Math.abs(Math.abs(s.capPrice - r.strike) / s.ask - 5) < 1e-3, "five times the price at most");
           assert.ok(up ? s.delta > 0 && s.delta < 1 : s.delta < 0 && s.delta > -1);
           const t = makeTerms({ isCall: up, strike: r.strike, budget: 25, strikeStep, markup: 0.15, ...v });
@@ -241,8 +244,8 @@ test("the chain sells round strikes the contract accepts, dearer than we take th
         }
       }
       // Further strikes are cheaper.
-      for (let i = 1; i < calls.length; i++) assert.ok(calls[i].call!.ask < calls[i - 1].call!.ask);
-      for (let i = 1; i < puts.length; i++) assert.ok(puts[i].put!.ask > puts[i - 1].put!.ask);
+      for (let i = 1; i < calls.length; i++) assert.ok(calls[i].call!.ask! < calls[i - 1].call!.ask!);
+      for (let i = 1; i < puts.length; i++) assert.ok(puts[i].put!.ask! > puts[i - 1].put!.ask!);
     }
   }
   const v = { spot: 100, vol: 0.6, now: NOW, expiry: NOW + 86400 };

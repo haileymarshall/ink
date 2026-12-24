@@ -20,7 +20,7 @@ export function PriceChart({ market, levels, first = "ink" }: { market: Market; 
   const [style, setStyle] = useState(first);
   const { data, stale, error } = usePoll<Candle[]>(`candles?market=${market.symbol}&interval=${interval}`, 15);
   return (
-    <section class={`chart${style === "ink" ? "" : " paper"}`}>
+    <section class="chart">
       <div class="chart-bar">
         <div class="tabs" role="group" aria-label="Candle length">
           {INTERVALS.map(([id, label]) => (
@@ -67,7 +67,7 @@ function Plot({ market, levels, data, stale, interval, candles }: PlotProps) {
     const priceFormat = { type: "custom" as const, formatter: (p: number) => price(p, spot).replace("$", ""), minMove: 10 ** -priceDigits(spot) };
     const s = candles
       ? c.addSeries(CandlestickSeries, { upColor: css("--up"), downColor: css("--down"), wickUpColor: css("--up"), wickDownColor: css("--down"), borderVisible: false, priceFormat })
-      : c.addSeries(AreaSeries, { lineColor: css("--text"), lineWidth: 2, topColor: "rgba(20,13,11,0.10)", bottomColor: "rgba(20,13,11,0)", priceFormat });
+      : c.addSeries(AreaSeries, { lineColor: css("--accent"), lineWidth: 2, topColor: "rgba(157,134,255,0.22)", bottomColor: "rgba(157,134,255,0)", priceFormat });
     series.current = s;
     lines.current = [];
     shown.current = "";
@@ -103,7 +103,8 @@ function Plot({ market, levels, data, stale, interval, candles }: PlotProps) {
       autoscaleInfoProvider: (original: () => any) => {
         const r = original();
         if (!r || levels.length === 0) return r;
-        const all = levels.map((l) => l.price);
+        // The top payout can be far away, and would squash the candles.
+        const all = levels.slice(0, 2).map((l) => l.price);
         r.priceRange = { minValue: Math.min(r.priceRange.minValue, ...all), maxValue: Math.max(r.priceRange.maxValue, ...all) };
         return r;
       },
@@ -199,6 +200,7 @@ export function PayoffChart({ option: o, spot, symbol, usual }: { option: Payoff
             </g>
           ))}
           <line class="axis" x1="0" x2={W} y1={zero} y2={zero} />
+          {spot > lo && spot < hi && <line class="now" x1={x(spot)} x2={x(spot)} y1="0" y2={H} />}
           <line class="cursor" x1={x(p)} x2={x(p)} y1="0" y2={H} />
         </svg>
         <i class={`dot ${profit >= 0 ? "win" : "lose"}`} style={{ left: `${share * 100}%`, top: `${(y(profit) / H) * 100}%` }} />

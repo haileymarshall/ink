@@ -5,7 +5,7 @@ export const CHAIN_ID = 763373;
 export const PAYOUT_MULTIPLE = 5;
 export const MIN_BUDGET = 10;
 export const MAX_BUDGET = 200;
-export const DAYS = [1, 3, 7];
+export const DAYS = [1, 2, 3, 4, 5, 7];
 export const QUOTE_SECONDS = 45;
 /** Refuse to quote when Nado's index and the settlement feed disagree by more than this. */
 export const MAX_FEED_GAP = 0.01;
@@ -91,6 +91,8 @@ export interface Config {
   gateway: string;
   /** Prices and history are read from here. Public mainnet data. */
   archive: string;
+  /** The live order book is read from here. Public mainnet data. */
+  bookSource: string;
   port: number;
 }
 
@@ -119,6 +121,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     hedgeKey: secret("HEDGE_KEY", key),
     gateway: env.NADO_GATEWAY || "https://gateway.test.nado.xyz/v1",
     archive: env.NADO_ARCHIVE || "https://archive.prod.nado.xyz/v1",
+    bookSource: env.NADO_BOOK || "https://gateway.prod.nado.xyz/v1",
     port: Number(env.PORT || 8787),
   };
 }

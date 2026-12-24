@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { usePoll, type Option, type State } from "./api.ts";
 import { WinCard } from "./card.tsx";
+import { contractName, dollars, small } from "./tables.tsx";
 import { clock, price, signed, usd } from "./format.ts";
 import { Glide, LiveChart, useNow } from "./live.tsx";
 import { explain, type Account } from "./wallet.ts";
@@ -38,7 +39,7 @@ function standing(o: Option, spot: number, ended: boolean): string {
   if (ended) return "Time is up. Getting the final price.";
   const ahead = (spot - o.breakEven) * (o.up ? 1 : -1);
   const gap = price(Math.abs(ahead), o.strike);
-  return ahead > 0 ? `Past your winning line by ${gap}.` : `${gap} to go before you profit.`;
+  return ahead > 0 ? `Past your breakeven by ${gap}.` : `${gap} to go to your breakeven.`;
 }
 
 /** True once something has been missing for long enough that it is not just new. */
@@ -68,7 +69,7 @@ export function BetPage({ id, state, account }: { id: string; state: State; acco
 
   const market = state.markets.find((m) => m.symbol === o.market);
   if (!market) return <main class="bet"><p class="empty">Waiting for a price for {o.market}.</p></main>;
-  const title = <h1>{market.name} {o.up ? "up" : "down"}.</h1>;
+  const title = <h1>{contractName(o.market, o.expiry, o.strike, o.up)}</h1>;
 
   if (o.closed) {
     const profit = o.payout! - o.cost;
@@ -98,13 +99,19 @@ export function BetPage({ id, state, account }: { id: string; state: State; acco
       </div>
       <LiveChart
         market={market} since={o.openedAt ?? now - 3600} end={o.expiry} now={Math.min(now, o.expiry)} up={o.up} target={o.breakEven}
-        lines={[{ price: o.strike, label: "Started" }, { price: o.breakEven, label: "Profit from", tone: "win" }, { price: o.capPrice, label: "Top payout", tone: "win" }]}
+        lines={[{ price: o.strike, label: "Strike" }, { price: o.breakEven, label: "Breakeven", tone: "win" }, { price: o.capPrice, label: "Top payout", tone: "win" }]}
       />
-      <div class="bet-foot black">
+      <div class="bet-foot panel">
         <div><span>Worth now</span><b class="big-number"><Glide value={o.value!} format={usd} /></b></div>
         <dl>
-          <div><dt>You spent</dt><dd>{usd(o.cost)}</dd></div>
-          <div><dt>Most you can get</dt><dd>{usd(o.max)}</dd></div>
+          <div><dt>Paid</dt><dd>{usd(o.cost)}</dd></div>
+          <div><dt>Max payout</dt><dd>{usd(o.max)}</dd></div>
+          {o.greeks && <>
+            <div><dt>Delta</dt><dd>{small(o.greeks.delta * o.size)}</dd></div>
+            <div><dt>Gamma</dt><dd>{small(o.greeks.gamma * o.size)}</dd></div>
+            <div><dt>Vega</dt><dd>{dollars(o.greeks.vega * o.size)}</dd></div>
+            <div><dt>Theta</dt><dd>{dollars(o.greeks.theta * o.size)}</dd></div>
+          </>}
         </dl>
         <CashOut option={o} account={account} done={refresh} />
       </div>

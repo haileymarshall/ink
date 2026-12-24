@@ -17,7 +17,7 @@ export interface State {
 }
 export interface Greeks { delta: number; gamma: number; theta: number; vega: number }
 /** One strike, one direction. Prices are for one unit of the market. */
-export interface ChainSide extends Greeks { ask: number; bid: number; breakEven: number; capPrice: number }
+export interface ChainSide extends Greeks { ask: number | null; bid: number; mark: number; breakEven: number; capPrice: number }
 export interface Expiry { days: number; expiry: number | null; closed: string | null; rows: { strike: number; call: ChainSide | null; put: ChainSide | null }[] }
 export interface Option {
   id: string; buyer: string; market: string; up: boolean; strike: number; size: number; cost: number; max: number;
@@ -36,6 +36,9 @@ export interface Quote {
   quote: { isCall: boolean; strike: string; size: string; expiry: string; premium: string; maxPayout: string; [k: string]: unknown };
   signature: `0x${string}`; spot: number; breakEven: number; capPrice: number; chance: number; markup: number; vol: number; greeks: Greeks;
 }
+
+/** [price, size], best first. */
+export interface Book { bids: [number, number][]; asks: [number, number][] }
 
 /** An error whose message is written for the person using the site. */
 export class Plain extends Error {}

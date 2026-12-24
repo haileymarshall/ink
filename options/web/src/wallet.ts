@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createPublicClient, createWalletClient, custom, defineChain, http, parseAbi, parseEventLogs, zeroAddress, type Address } from "viem";
 import { challengesAbi, deskAbi, settled } from "../../server/src/abi.ts";
+import { network } from "./network.ts";
 import { api, Plain, type Quote, type State } from "./api.ts";
 
 export interface Wallet { id: string; name: string; icon: string | null; provider: any }
@@ -39,10 +40,10 @@ export function useAccount(state: State | null) {
   const [kept, setKept] = useState({ desk: 0, challenges: 0 });
 
   const chain = state && defineChain({
-    id: state.chainId, name: "Ink Sepolia",
+    id: state.chainId, name: network(state).name,
     nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
     rpcUrls: { default: { http: [state.rpcUrl] } },
-    blockExplorers: { default: { name: "Ink Sepolia explorer", url: "https://explorer-sepolia.inkonchain.com" } },
+    blockExplorers: { default: { name: "Explorer", url: network(state).explorer } },
   });
   const pub = () => createPublicClient({ chain: chain!, transport: http(), pollingInterval: 1000 });
 
@@ -221,7 +222,7 @@ export function explain(e: any): string {
   if (name === "BadTerms" || name === "MarketClosed") return "This bet is not on offer any more. Pick again.";
   if (name === "FeedChanged") return "The price source for this market has just been replaced, so this one can only run to its end.";
   if (name === "StalePrice") return "The price feed is behind. Try again in a minute.";
-  if (/insufficient funds|exceeds the balance/i.test(e?.message ?? "")) return "You need a little test ETH for network fees.";
+  if (/insufficient funds|exceeds the balance/i.test(e?.message ?? "")) return "You need a little ETH on Ink for network fees.";
   console.error(e);
   return "Something went wrong. Check your wallet to see if it went through before you try again.";
 }

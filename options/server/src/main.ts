@@ -122,6 +122,12 @@ function candles(params: URLSearchParams) {
   return charts(`${m.symbol}:${interval}`, known[1], () => nado.queued(() => nado.candles(config.archive, m.productId, known[0], 400)));
 }
 
+const books = cache<nado.Book>(5_000, 30_000);
+const book = (params: URLSearchParams) => {
+  const m = market(params);
+  return books(m.symbol, 2_000, () => nado.book(config.bookSource, m.productId, 20));
+};
+
 function state() {
   const day = Date.now() / 1000 - 86400;
   const options = desk.allOptions();
@@ -195,6 +201,7 @@ const server = createServer(async (req, res) => {
       case "/api/state": return json(res, 200, state());
       case "/api/quote": return json(res, 200, await quote(url.searchParams));
       case "/api/chain": return json(res, 200, chain(url.searchParams));
+      case "/api/book": return json(res, 200, await book(url.searchParams));
       case "/api/candles": return json(res, 200, await candles(url.searchParams));
       case "/api/cashout": return json(res, 200, await cashOut(url.searchParams));
       case "/api/challenges": {

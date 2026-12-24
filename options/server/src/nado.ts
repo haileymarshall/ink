@@ -100,6 +100,15 @@ export async function products(gateway: string): Promise<Map<number, Product>> {
   );
 }
 
+/** [price, size], best first. */
+export interface Book { bids: [number, number][]; asks: [number, number][] }
+
+export async function book(gateway: string, productId: number, depth: number): Promise<Book> {
+  const { data } = await post(`${gateway}/query`, { type: "market_liquidity", product_id: productId, depth });
+  const side = (rows: [string, string][]) => rows.slice(0, depth).map(([p, s]): [number, number] => [Number(p) / 1e18, Number(s) / 1e18]);
+  return { bids: side(data.bids), asks: side(data.asks) };
+}
+
 /** Perp positions by product id, or null when the hedge account has never been funded. */
 export async function positions(gateway: string, owner: Address): Promise<Map<number, bigint> | null> {
   const r = await post(`${gateway}/query`, { type: "subaccount_info", subaccount: subaccount(owner) });

@@ -3,9 +3,10 @@ import { usePoll, type Challenge, type State } from "./api.ts";
 import { Gone, useMissing } from "./bet.tsx";
 import { WinCard } from "./card.tsx";
 import { InkPicture } from "./charts.tsx";
-import { Page } from "./ui.tsx";
+import { Page, Panel } from "./ui.tsx";
 import { clock, price, short, span, usd } from "./format.ts";
 import { LiveChart, useNow } from "./live.tsx";
+import { network } from "./network.ts";
 import { explain, type Account } from "./wallet.ts";
 
 const UNITS = { minutes: 60, hours: 3600, days: 86400 };
@@ -44,10 +45,9 @@ export function Challenges({ state, account, connect }: { state: State; account:
       <div class="duel">
         <NewChallenge state={state} account={account} connect={connect} />
         <div>
-          <h2>Waiting for someone</h2>
-          <List items={data && open} state={state} me={account.address} empty="No open bets right now. Make the first one." />
-          {mine.length > 0 && <><h2>Yours</h2><List items={mine} state={state} me={account.address} empty="" /></>}
-          {running.length > 0 && <><h2>Happening now</h2><List items={running} state={state} me={account.address} empty="" /></>}
+          <Panel><h2>Waiting for someone</h2><List items={data && open} state={state} me={account.address} empty="No open bets right now. Make the first one." /></Panel>
+          {mine.length > 0 && <Panel><h2>Yours</h2><List items={mine} state={state} me={account.address} empty="" /></Panel>}
+          {running.length > 0 && <Panel><h2>Happening now</h2><List items={running} state={state} me={account.address} empty="" /></Panel>}
         </div>
       </div>
     </Page>
@@ -88,6 +88,8 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
   const [unit, setUnit] = useState<keyof typeof UNITS>("hours");
   const [friend, setFriend] = useState("");
   const { busy, run, line } = useAction();
+  const net = network(state);
+  const getMoney = () => (net.getMoney ? window.open(net.getMoney, "_blank", "noopener") : run(account.mint, "You now have $1,000 more of test money."));
   const { minStake, maxStake, feeBps, paused } = state.challenges;
   const amount = Number(stake);
   const duration = Math.round(Number(count) * UNITS[unit]);
@@ -101,7 +103,7 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
   const submit = (e: Event) => {
     e.preventDefault();
     if (!account.address) return connect();
-    if (poor) return void run(account.mint, "You now have $1,000 more of test money.");
+    if (poor) return void getMoney();
     void run(async (step) => {
       const id = await account.createChallenge({
         marketId: markets.find((m) => m.symbol === symbol)!.id, up, stake: amount, duration, joinWindow: 86400, opponent: friend.trim(),
@@ -110,7 +112,7 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
     });
   };
   return (
-    <form class="new-bet black" onSubmit={submit}>
+    <form class="new-bet panel" onSubmit={submit}>
       <h2>Start a bet</h2>
       <label class="field">Market
         <select id="c-market" value={symbol} onChange={(e) => setSymbol(e.currentTarget.value)}>
@@ -140,7 +142,7 @@ function NewChallenge({ state, account, connect }: { state: State; account: Acco
         <input id="c-friend" type="text" placeholder="0x… or leave empty for anyone" autocomplete="off" spellcheck={false} value={friend} onInput={(e) => setFriend(e.currentTarget.value)} />
       </label>
       <button class="buy" type="submit" disabled={busy || paused || (!!account.address && !poor && !!problem)}>
-        {!account.address ? "Connect wallet" : poor ? "Get $1,000 of test money" : `Bet ${usd(amount || 0, amount % 1 ? 2 : 0)} it goes ${word(up)}`}
+        {!account.address ? "Connect wallet" : poor ? (net.getMoney ? `Get ${net.dollars}` : "Get $1,000 of test money") : `Bet ${usd(amount || 0, amount % 1 ? 2 : 0)} it goes ${word(up)}`}
       </button>
       {problem ? <p class="hint">{problem}</p> : <p class="hint">Winner gets {usd(amount * 2 * (1 - feeBps / 10_000))}. The clock starts at the first price after someone joins. If nobody does within a day, you get your money back.</p>}
       {line}
@@ -152,6 +154,8 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
   const { data, refresh } = usePoll<{ challenge: Challenge | null }>(`challenge?id=${id}`, 2);
   const now = useNow(state);
   const { busy, run, line } = useAction();
+  const net = network(state);
+  const getMoney = () => (net.getMoney ? window.open(net.getMoney, "_blank", "noopener") : run(account.mint, "You now have $1,000 more of test money."));
   const [copied, setCopied] = useState(false);
   const c = data?.challenge;
   const gone = useMissing(!!data && !c);
@@ -165,7 +169,7 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
   const playing = maker || taker;
   const myUp = maker ? c.makerUp : !c.makerUp;
   const who = (a: string | null, up: boolean) => (
-    <div class={`corner ${up ? "white" : "black"}`}><span>{up ? "Says up" : "Says down"}</span><b>{same(a, account.address) ? "You" : a ? short(a) : "Nobody yet"}</b><small>{usd(c.stake)}</small></div>
+    <div class={`corner panel ${up ? "is-up" : "is-down"}`}><span>{up ? "Says up" : "Says down"}</span><b>{same(a, account.address) ? "You" : a ? short(a) : "Nobody yet"}</b><small>{usd(c.stake)}</small></div>
   );
   const corners = <div class="corners">{who(c.maker, c.makerUp)}<div class="pot"><span>Winner gets</span><b>{usd(c.pot)}</b></div>{who(c.taker, !c.makerUp)}</div>;
   const share = async () => {
@@ -195,9 +199,9 @@ export function ChallengePage({ id, state, account, connect }: { id: number; sta
         ) : !invited ? <p class="hint">This bet is for one particular person.</p> : (
           <button class="solid join" type="button" disabled={busy || paused} onClick={() => {
             if (!account.address) return connect();
-            if (poor) return void run(account.mint, "You now have $1,000 more of test money.");
+            if (poor) return void getMoney();
             void run(async (step) => { await account.acceptChallenge(c.id, c.stake, step); refresh(); }, "You are in.");
-          }}>{!account.address ? "Connect wallet to join" : poor ? "Get $1,000 of test money" : `Bet ${usd(c.stake)} it goes ${word(!c.makerUp)}`}</button>
+          }}>{!account.address ? "Connect wallet to join" : poor ? (net.getMoney ? `Get ${net.dollars}` : "Get $1,000 of test money") : `Bet ${usd(c.stake)} it goes ${word(!c.makerUp)}`}</button>
         ))}
         {paused && !closed && <p class="hint">New bets are paused right now, so nobody can join yet.</p>}
         <p class="fine">The starting price is the first one published at least 30 seconds after someone joins, so nobody knows it in advance. It usually comes within minutes. If none comes within 75 minutes, you both get your money back.</p>
